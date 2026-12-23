@@ -1,7 +1,7 @@
 # slopbox tests
 
-Shared rules, deadlines and quality gates: [TESTING.md](../TESTING.md). Statements that cite
-STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](../STATUS-ARCHIVE.md).
+Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
+STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 - `make slopbox-test-ubsan` (part of `make check`) — the slopbox host suite
   against `slopbox-ubsan`, invoked through a symlink named `slopbox` because the
@@ -42,4 +42,4 @@ package.
 | the `spam` sandbox and build suites | `spam`, `slopsh` |
 | the login, network, graphics, Stage 6 and Stage 10 suites | the images |
 | `base-commands-test` (commands, links and packages) | the images |
-| `slopbox-test-slopcc`, `slopbox-test-ubsan-slopcc`, the `slopcc` builds and comparisons | `slopcc`; phase 3C of [DECENTRALIZATION.md](../DECENTRALIZATION.md) decides where they run |
+| `slopbox-test-slopcc`, `slopbox-test-ubsan-slopcc`, the `slopcc` builds and comparisons | `slopcc`; phase 3C of [DECENTRALIZATION.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md) decides where they run |
