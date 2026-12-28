@@ -487,7 +487,7 @@ int box_copy_file(const char *source, const char *destination, int preserve)
             goto done;
         }
         output = openat(parent, ".", O_WRONLY | O_TMPFILE | O_CLOEXEC,
-                        preserve ? 0600 : 0666);
+                        preserve ? 0600 : src.st_mode & 0777);
     }
     if (output < 0 || fstat(output, &dst) != 0) {
         box_perror(destination);

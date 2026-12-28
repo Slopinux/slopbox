@@ -12,15 +12,17 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   files after stdout loses its reader. Both builds copy 8 KiB under a 1 KiB file-size limit
   with SIGXFSZ ignored, checking that `cp -p` reports the write error, leaves
   no new destination and keeps an existing destination's inode (#435).
+  The `cp` checks also cover the mode of a new file with umask 022, 077 and 000, and that an
+  existing file keeps its mode (slopbox-001).
   `make run-test-slopbox-find-race` (part of `make run-tests`)
   boots `scripts/tests/slopbox-find-race-test.sh`'s initramfs with
   `slopbox-find-race-test` as PID 1 and `slopbox` at `/bin/slopbox`; it also runs the
   issue #134 swapped-directory race in the guest.
 - `tests/slopbox/boot.sl`, in a booted Slopinux in QEMU (D-240) — what needs root or the links
   in `/bin`: `mount`, `df` and `umount` of a tmpfs with two sets of options, `dmesg`, `insmod`
-  of a file that is no module, `chown`, `ps` and `kill`, and simple uses of other
-  commands. `make run-tests` runs it. In `Slopinux/slopinux`,
-  `make run-test-sdk` writes this repository from the copy there and does the same, and `make split-test-slopbox`
+  of a file that is no module, `chown`, `ps` and `kill`, a copied program that starts, the copy of
+  a private file that stays private, and simple uses of other commands. `make run-tests` runs it.
+  In `Slopinux/slopinux`, `make run-test-sdk` writes this repository from the copy there and does the same, and `make split-test-slopbox`
   runs host suites and `make release` there (D-249).
 
 ## What runs here

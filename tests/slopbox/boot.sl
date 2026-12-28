@@ -41,6 +41,15 @@ contains stat "$(stat a/moved)" 1000
 rm -r a
 [ ! -e a ] || fail "rm -r left a directory"
 
+umask 022
+printf 'secret\n' >private
+chmod 600 private
+cp private private-copy
+contains "stat of the copy of a private file" "$(stat private-copy)" "(0600)"
+cp /bin/slopbox slopbox
+contains "stat of the copy of a program" "$(stat slopbox)" "(0755)"
+[ "$(./slopbox echo started)" = started ] || fail "a copied program does not start"
+
 contains ps "$(ps)" sloplogd
 kill -0 $$ || fail "kill -0 does not find this shell"
 sleep 1000 &

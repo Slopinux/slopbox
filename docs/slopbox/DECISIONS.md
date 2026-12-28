@@ -1,7 +1,8 @@
 # slopbox decisions
 
-Decisions that apply only to slopbox. Numbers are shared with every other
-decision file; the rules and the index of all decisions are in
+Decisions that apply only to slopbox. New ones are numbered `slopbox-NNN`,
+starting at 001. The older `D-NNN` entries keep their numbers; the rules and the
+index of those numbers are in
 [docs/DECISIONS.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md).
 
 ---
@@ -187,3 +188,20 @@ decision file; the rules and the index of all decisions are in
   each; `make analyze`, `make decisions-check`, `make object-deps-test`,
   `make slopinit-initramfs-test` and `make login-initramfs-test` PASS (see
   STATUS.md for the run output).
+
+## slopbox-001 — `cp` gives a new file the mode of the source
+
+**Date:** 2026-12-28, proposed for review (Slopinux/slopinux#601).
+
+- **Problem:** without `-p`, `cp` created every new file with mode 0666 less the
+  umask. With umask 022, the copy of a 0600 file was readable by everybody, and the
+  copy of a 0755 program could not be started.
+- **Choice:** as POSIX says, a new file gets the permission bits of the source
+  less the umask. The mode comes from `fstat` on the open source and is given to
+  the `openat` that creates the anonymous file, where the kernel applies the
+  umask. So the new file never has more permissions than the source, not even
+  while it is written. A source without write permission, such as 0444, can be
+  copied: the mode does not limit the descriptor that creates the file.
+- **What stays the same:** an existing destination keeps its own mode and loses its
+  set-ID bits. `cp -p` is unchanged. Without `-p`, a new file never gets set-ID bits
+  or the sticky bit.
