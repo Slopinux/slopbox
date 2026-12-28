@@ -303,6 +303,30 @@ mkdir cp-slash-src cp-slash-dest
 printf 's\n' >cp-slash-src/x
 check_status "cp trailing slash directory source" 1 "$BOX" cp cp-slash-src/ cp-slash-dest
 check_exists "cp trailing slash keeps the destination" cp-slash-dest
+# cp_mode UMASK SOURCE DEST [RESULT]: copy and print the mode of the copy.
+cp_mode() {
+    (umask "$1" && "$BOX" cp "$2" "$3") && stat -c %a "${4:-$3}"
+}
+for mode in 755 700 600 444; do
+    printf 'copy me\n' >"cp-mode-$mode"
+    chmod "$mode" "cp-mode-$mode"
+    check_output "cp of mode $mode" "$mode" cp_mode 022 "cp-mode-$mode" "cp-mode-$mode-new"
+    check_file_equal "cp of mode $mode content" cp-expected "cp-mode-$mode-new"
+done
+check_output "cp into dir gives the mode of the source" 600 \
+    cp_mode 022 cp-mode-600 cp-dir cp-dir/cp-mode-600
+check_output "cp with umask 077" 700 cp_mode 077 cp-mode-755 cp-umask-077
+check_output "cp with umask 000" 755 cp_mode 000 cp-mode-755 cp-umask-000
+printf 'copy me\n' >cp-mode-7755
+chmod 7755 cp-mode-7755
+check_output "cp gives no set-ID or sticky bits" 755 cp_mode 000 cp-mode-7755 cp-mode-7755-new
+printf 'old\n' >cp-mode-kept
+chmod 640 cp-mode-kept
+check_output "cp keeps the mode of an existing file" 640 cp_mode 022 cp-mode-755 cp-mode-kept
+check_file_equal "cp into an existing file content" cp-expected cp-mode-kept
+chmod 6711 cp-mode-kept
+check_output "cp clears the set-ID bits of an existing file" 711 \
+    cp_mode 022 cp-mode-600 cp-mode-kept
 check_status "mv" 0 "$BOX" mv cp-dest cp-moved
 check_missing "mv old" cp-dest
 check_exists "mv new" cp-moved
