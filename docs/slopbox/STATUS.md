@@ -25,7 +25,8 @@ None recorded besides *Known problems* above.
 
 ## Next tasks
 
-1. 0.1.1 of 2026-12-27 is the first release from this repository, and it is in `dev`. Next, in
-   Slopinux/slopinux: use the published package and remove the copy of these files
+1. The release 0.1.2, with `cp`'s modes (slopbox-001). An owner sets the tag, signs the package and publishes it;
+   0.1.1 is in `dev` and `core`.
+2. In Slopinux/slopinux: use the published package and remove the copy of these files
    ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component), D-249).
-2. Stage 7 for the remaining subsets (see *Missing* above).
+3. Stage 7 for the remaining subsets (see *Missing* above).
