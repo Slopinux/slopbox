@@ -22,6 +22,9 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   in `/bin`: `mount`, `df` and `umount` of a tmpfs with two sets of options, `dmesg`, `insmod`
   of a file that is no module, `chown`, `ps` and `kill`, a copied program that starts, the copy of
   a private file that stays private, and simple uses of other commands. `make run-tests` runs it.
+  It also moves files to a tmpfs (slopbox-002): owner, group, set-ID bits and date, a replaced file and symbolic
+  link, refused directories, a full filesystem, one filesystem mounted twice, and `mv` as an ordinary user, whom
+  a service of its own runs.
   In `Slopinux/slopinux`, `make run-test-sdk` writes this repository from the copy there and does the same, and `make split-test-slopbox`
   runs host suites and `make release` there (D-249).
 

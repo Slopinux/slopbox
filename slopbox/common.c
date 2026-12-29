@@ -442,11 +442,45 @@ int box_remove_tree(const char *path, int force)
     return result;
 }
 
+/* Opens the directory that holds the last component of PATH, which *LEAF points to. */
+static int open_parent(const char *path, const char **leaf)
+{
+    const char *slash = strrchr(path, '/');
+    char *dir = strdup(slash != NULL ? path : ".");
+    int fd;
+
+    if (dir == NULL)
+        return -1;
+    if (slash != NULL)
+        dir[slash - path + 1] = '\0';
+    *leaf = slash != NULL ? slash + 1 : path;
+    fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    free(dir);
+    return fd;
+}
+
+static int copy_content(int input, int output, const char *source, const char *destination)
+{
+    char buffer[8192];
+    ssize_t got;
+
+    while ((got = read(input, buffer, sizeof buffer)) > 0) {
+        if (slop_write_all(output, buffer, (size_t)got) != 0) {
+            box_perror(destination);
+            return -1;
+        }
+    }
+    if (got < 0) {
+        box_perror(source);
+        return -1;
+    }
+    return 0;
+}
+
 int box_copy_file(const char *source, const char *destination, int preserve)
 {
     struct stat src;
     struct stat dst;
-    char buffer[8192];
     int input = -1;
     int output = -1;
     int parent = -1;
@@ -470,18 +504,7 @@ int box_copy_file(const char *source, const char *destination, int preserve)
      * and publish only the completed inode. Never unlink a path on error. */
     output = open(destination, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if (output < 0 && errno == ENOENT) {
-        const char *slash = strrchr(destination, '/');
-        char *dir = strdup(slash ? destination : ".");
-        if (dir == NULL) {
-            box_perror(destination);
-            goto done;
-        }
-        if (slash != NULL) {
-            dir[slash - destination + 1] = '\0';
-            leaf = slash + 1;
-        }
-        parent = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
-        free(dir);
+        parent = open_parent(destination, &leaf);
         if (parent < 0) {
             box_perror(destination);
             goto done;
@@ -506,20 +529,8 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         box_perror(destination);
         goto done;
     }
-    {
-        ssize_t got;
-
-        while ((got = read(input, buffer, sizeof buffer)) > 0) {
-            if (slop_write_all(output, buffer, (size_t)got) != 0) {
-                box_perror(destination);
-                goto done;
-            }
-        }
-        if (got < 0) {
-            box_perror(source);
-            goto done;
-        }
-    }
+    if (copy_content(input, output, source, destination) != 0)
+        goto done;
     /* cp does not preserve ownership, so never transfer set-ID bits. */
     if (preserve && fchmod(output, src.st_mode & 01777) != 0) {
         box_perror(destination);
@@ -543,5 +554,170 @@ done:
         box_perror(destination);
         result = -1;
     }
+    return result;
+}
+
+static int same_inode(const struct stat *a, const struct stat *b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+/* Whether NAME is still the file of BEFORE, with the content that it had then. */
+static int is_unchanged(int parent, const char *name, const struct stat *before)
+{
+    struct stat now;
+
+    return fstatat(parent, name, &now, AT_SYMLINK_NOFOLLOW) == 0 && same_inode(&now, before) &&
+           now.st_size == before->st_size && now.st_mtim.tv_sec == before->st_mtim.tv_sec &&
+           now.st_mtim.tv_nsec == before->st_mtim.tv_nsec;
+}
+
+/* Gives the new file OUTPUT the owner, group and mode of SRC. POSIX: what cannot be kept is
+ * reported, but it is no failure of mv, and without the owner there are no set-ID bits. */
+static void keep_owner_and_mode(int output, const struct stat *src, const char *destination)
+{
+    mode_t mode = src->st_mode & 07777;
+
+    if (fchown(output, src->st_uid, src->st_gid) != 0) {
+        mode &= 01777;
+        (void)fchown(output, (uid_t)-1, src->st_gid);
+        box_error("%s: the owner or group cannot be kept", destination);
+    }
+    if (fchmod(output, mode) != 0)
+        box_error("%s: the mode cannot be kept", destination);
+}
+
+/* Puts the names in the directory on the disk. One that this user cannot read is left out. */
+static int sync_directory(int parent)
+{
+    int fd = openat(parent, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int result;
+
+    if (fd < 0)
+        return errno == EACCES ? 0 : -1;
+    result = fsync(fd);
+    return close(fd) != 0 ? -1 : result;
+}
+
+/* Moves a file or a symbolic link where rename() cannot, to another filesystem. The copy is
+ * complete and on the disk under a name of its own before it gets the name DESTINATION, and
+ * SOURCE is removed last. So a failure at any point leaves at least one whole file. */
+int box_move_file(const char *source, const char *destination)
+{
+    struct stat src, dst;
+    struct timespec times[2];
+    const char *from = source, *to = destination;
+    char target[4096], temporary[32];
+    int source_dir = -1, target_dir = -1, input = -1, output = -1;
+    int made = 0, result = -1;
+
+    if (lstat(source, &src) != 0) {
+        box_perror(source);
+        return -1;
+    }
+    if (!S_ISREG(src.st_mode) && !S_ISLNK(src.st_mode)) {
+        box_error("%s: only files and symbolic links can be moved to another filesystem", source);
+        return -1;
+    }
+    source_dir = open_parent(source, &from);
+    if (source_dir < 0) {
+        box_perror(source);
+        goto done;
+    }
+    target_dir = open_parent(destination, &to);
+    if (target_dir < 0) {
+        box_perror(destination);
+        goto done;
+    }
+    if (fstatat(target_dir, to, &dst, AT_SYMLINK_NOFOLLOW) == 0) {
+        /* A second mount of one filesystem shows the same file under both names. */
+        if (same_inode(&src, &dst)) {
+            box_error("%s and %s are the same file", source, destination);
+            goto done;
+        }
+        if (S_ISDIR(dst.st_mode)) {
+            box_error("%s: is a directory", destination);
+            goto done;
+        }
+    } else if (errno != ENOENT) {
+        box_perror(destination);
+        goto done;
+    }
+
+    if (S_ISLNK(src.st_mode)) {
+        ssize_t length = readlinkat(source_dir, from, target, sizeof target);
+
+        if (length < 0 || (size_t)length == sizeof target) {
+            box_error("%s: cannot read the symbolic link", source);
+            goto done;
+        }
+        target[length] = '\0';
+    } else {
+        input = openat(source_dir, from, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (input < 0) {
+            box_perror(source);
+            goto done;
+        }
+    }
+    for (unsigned int i = 0; !made; i++) {
+        (void)snprintf(temporary, sizeof temporary, ".mv-%d-%u", (int)getpid(), i);
+        if (S_ISLNK(src.st_mode)) {
+            made = symlinkat(target, target_dir, temporary) == 0;
+        } else {
+            output = openat(target_dir, temporary,
+                            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+            made = output >= 0;
+        }
+        if (!made && (errno != EEXIST || i == 99)) {
+            box_perror(destination);
+            goto done;
+        }
+    }
+    if (output >= 0) {
+        if (copy_content(input, output, source, destination) != 0)
+            goto done;
+        keep_owner_and_mode(output, &src, destination);
+    }
+    times[0] = src.st_atim;
+    times[1] = src.st_mtim;
+    if (utimensat(target_dir, temporary, times, AT_SYMLINK_NOFOLLOW) != 0)
+        box_error("%s: the times cannot be kept", destination);
+    if (output >= 0 && fsync(output) != 0) {
+        box_perror(destination);
+        goto done;
+    }
+    if (!is_unchanged(source_dir, from, &src)) {
+        box_error("%s: changed while it was copied", source);
+        goto done;
+    }
+    if (renameat(target_dir, temporary, target_dir, to) != 0) {
+        box_perror(destination);
+        goto done;
+    }
+    made = 0;
+    if (sync_directory(target_dir) != 0) {
+        box_perror(destination);
+        goto done;
+    }
+    if (!is_unchanged(source_dir, from, &src)) {
+        box_error("%s: changed while it was copied, and is not removed", source);
+        goto done;
+    }
+    if (unlinkat(source_dir, from, 0) != 0) {
+        box_perror(source);
+        goto done;
+    }
+    result = 0;
+done:
+    if (made && unlinkat(target_dir, temporary, 0) != 0)
+        box_error("%s: cannot remove the unfinished copy %s", destination, temporary);
+    if (input >= 0)
+        (void)close(input);
+    if (output >= 0)
+        (void)close(output);
+    if (source_dir >= 0)
+        (void)close(source_dir);
+    if (target_dir >= 0)
+        (void)close(target_dir);
     return result;
 }

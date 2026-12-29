@@ -50,6 +50,137 @@ cp /bin/slopbox slopbox
 contains "stat of the copy of a program" "$(stat slopbox)" "(0755)"
 [ "$(./slopbox echo started)" = started ] || fail "a copied program does not start"
 
+# mv to another filesystem (slopbox-002), as root and then as an ordinary user.
+refuses() { # NAME TEXT SOURCE DEST: mv fails with TEXT
+    status=0
+    said=$(mv "$3" "$4" 2>&1) || status=$?
+    [ "$status" -eq 1 ] || fail "$1: status $status, not 1: $said"
+    contains "$1" "$said" "$2"
+}
+mkdir away
+mount -t tmpfs -o size=64k,mode=1777 tmpfs /tmp/work/away
+printf 'moved\n' >program
+chown 1000:1001 program
+chmod 6751 program
+mv program away
+[ ! -e program ] || fail "mv left the source"
+[ "$(cat away/program)" = moved ] || fail "mv changed the content"
+contains "stat of a moved file" "$(stat away/program)" "(6751)"
+contains "stat of a moved file" "$(stat away/program)" 1000
+contains "stat of a moved file" "$(stat away/program)" 1001
+
+# The files of the image all have one old date. There and back is twice to another filesystem.
+long=$(ls -l /etc/group)
+mv /etc/group away
+[ ! -e /etc/group ] || fail "mv left /etc/group"
+mv away/group /etc/group
+[ "$(ls -l /etc/group)" = "$long" ] || fail "mv changed '$long' to '$(ls -l /etc/group)'"
+
+printf 'new\n' >file
+printf 'old\n' >away/file
+ln away/file away/other
+mv file away/file
+[ "$(cat away/file)" = new ] || fail "mv did not replace a file"
+[ "$(cat away/other)" = old ] || fail "mv wrote into the file that it replaced"
+
+ln -s nowhere/at/all link
+mv link away/renamed
+[ "$(readlink away/renamed)" = nowhere/at/all ] || fail "mv changed a symbolic link"
+[ ! -L link ] || fail "mv left the symbolic link"
+printf 'kept\n' >kept
+printf 'over a link\n' >file
+ln -s /tmp/work/kept away/to-kept
+mv file away/to-kept
+[ "$(cat kept)" = kept ] || fail "mv followed the symbolic link at the destination"
+[ "$(cat away/to-kept)" = "over a link" ] || fail "mv did not replace a symbolic link"
+
+mkdir directory away/file-too
+printf 'x\n' >file-too
+refuses "mv of a directory" "only files and symbolic links" directory away/new
+[ -d directory ] || fail "mv removed a directory"
+refuses "mv to a name with a slash" "No such file" file-too away/new/
+refuses "mv to a file with a slash" "Not a directory" file-too away/file/
+refuses "mv of nothing" "No such file" absent away/new
+mkdir away/holder
+mkdir away/holder/file-too
+refuses "mv over a directory" "is a directory" file-too away/holder
+[ "$(cat file-too)" = x ] || fail "a refused mv changed the source"
+
+seq 1 40000 >big
+size=$(wc -c <big)
+refuses "mv to a full filesystem" "No space left" big away/big
+[ "$(wc -c <big)" = "$size" ] || fail "a failed mv changed the source"
+printf 'before\n' >away/victim
+refuses "mv over a file on a full filesystem" "No space left" big away/victim
+[ "$(cat away/victim)" = before ] || fail "a failed mv changed the destination"
+[ -z "$(find away -name '.mv-*')" ] || fail "a failed mv left its unfinished copy"
+
+# Both names are one file when a filesystem is mounted twice.
+mkdir again
+mount -t none -o bind /tmp/work/away /tmp/work/again
+refuses "mv of a file onto itself" "are the same file" away/file again/file
+[ "$(cat away/file)" = new ] || fail "mv of a file onto itself lost it"
+mv away/file again/moved
+[ "$(cat away/moved)" = new ] || fail "mv between two mounts lost the file"
+[ ! -e away/file ] || fail "mv between two mounts left the source"
+umount /tmp/work/again
+
+# An ordinary user cannot give a file away, so a program of root loses its set-ID bits.
+echo 'plain:x:1000:1000::/tmp:/bin/slopsh' >>/etc/passwd
+echo 'plain:x:1000:' >>/etc/group
+mkdir plain
+mkdir away/drop
+chmod 1733 away/drop
+for name in rootly owned dropped; do
+    printf '%s\n' "$name" >plain/$name
+    chmod 6755 plain/$name
+done
+chown 1000:1000 plain plain/owned plain/dropped
+chmod 6755 plain/owned
+cat >plain.sl <<'PLAIN'
+cd /tmp/work
+mv plain/rootly away/rootly >said 2>&1
+echo "rootly $?" >>said
+mv plain/owned away/owned >>said 2>&1
+echo "owned $?" >>said
+mv plain/dropped away/drop/dropped >>said 2>&1
+echo "dropped $?" >>said
+mv /etc/passwd away/passwd >>said 2>&1
+echo "passwd $?" >>said
+echo end >>said
+PLAIN
+: >said
+chown 1000:1000 said
+cat >/etc/slop/services/available/plain.conf <<'CONF'
+description = mv as an ordinary user
+exec = /bin/slopsh
+arg = /tmp/work/plain.sl
+type = oneshot
+restart = no
+user = plain
+CONF
+slopctl reload
+slopctl start plain
+tries=0
+until [ "$(tail -n 1 said)" = end ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 30 ] || fail "the ordinary user's mv did not end: $(cat said)"
+    sleep 1
+done
+said=$(cat said)
+contains "mv of root's file" "$said" "away/rootly: the owner or group cannot be kept"
+contains "mv of root's file" "$said" "rootly 0"
+contains "stat of root's file" "$(stat away/rootly)" "(0755)"
+contains "stat of root's file" "$(stat away/rootly)" "Uid: 1000"
+contains "mv of a user's file" "$said" "owned 0"
+contains "stat of a user's file" "$(stat away/owned)" "(6755)"
+contains "mv into a directory without read permission" "$said" "dropped 0"
+[ "$(cat away/drop/dropped)" = dropped ] || fail "mv lost a file"
+contains "mv of a file that stays" "$said" "/etc/passwd: Permission denied"
+contains "mv of a file that stays" "$said" "passwd 1"
+contains "the accounts after the refused mv" "$(cat /etc/passwd)" "root:"
+umount /tmp/work/away
+
 contains ps "$(ps)" sloplogd
 kill -0 $$ || fail "kill -0 does not find this shell"
 sleep 1000 &
