@@ -25,7 +25,7 @@ None recorded besides *Known problems* above.
 
 ## Next tasks
 
-1. The next release, with `mv` to another filesystem (slopbox-002). An owner sets the tag, signs the package and
+1. The release 0.1.3, with `mv` to another filesystem (slopbox-002). An owner sets the tag, signs the package and
    publishes it; 0.1.2 is in `dev` and `core`.
 2. In Slopinux/slopinux: use the published package and remove the copy of these files
    ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component), D-249).
