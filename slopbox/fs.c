@@ -14,6 +14,10 @@
 
 #include "common.h"
 
+#ifndef EXDEV /* rename(2): two filesystems. The library of SDK 3 does not name it. */
+#define EXDEV 18
+#endif
+
 extern char **environ;
 
 static void sort_names(char **names, size_t count)
@@ -499,13 +503,12 @@ int cmd_mv(int argc, char **argv)
         }
     }
     result = rename(argv[1], target == NULL ? argv[2] : target);
-    if (result != 0) {
+    if (result != 0 && errno == EXDEV)
+        result = box_move_file(argv[1], target == NULL ? argv[2] : target);
+    else if (result != 0)
         box_perror(argv[1]);
-        free(target);
-        return 1;
-    }
     free(target);
-    return 0;
+    return result == 0 ? 0 : 1;
 }
 
 int cmd_ln(int argc, char **argv)

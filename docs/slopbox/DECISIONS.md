@@ -205,3 +205,28 @@ index of those numbers are in
 - **What stays the same:** an existing destination keeps its own mode and loses its
   set-ID bits. `cp -p` is unchanged. Without `-p`, a new file never gets set-ID bits
   or the sticky bit.
+
+## slopbox-002 — `mv` moves files to another filesystem
+
+**Date:** 2026-12-29, proposed for review (Slopinux/slopbox#5).
+
+- **Problem:** `mv` only called `rename`, which the kernel refuses with `EXDEV` between two filesystems, and also
+  between two mounts of one filesystem. So a file could not be moved from `/tmp` to a disk.
+- **Choice:** only after `EXDEV`, `mv` copies the file and then removes the source, as POSIX says. The copy is made
+  in the directory of the destination under a name of its own, `.mv-PID-N`, readable only by its owner. N counts up
+  to 99 while the name is taken or is that of the destination. The copy gets the
+  owner, group, mode and times, goes to the disk (`fsync`), and then replaces the destination with `rename`. The
+  source is removed last. So a destination never holds half a file, a symbolic link there is replaced and not
+  followed, and a failure at any point leaves at least one whole file.
+- **What cannot be kept** is reported, but `mv` still succeeds (POSIX). Without the owner or group, the copy has no
+  set-ID bits.
+- **When the source changes** during the copy (another inode, size or modification time), `mv` fails and
+  leaves the source. It looks before the copy gets its final name and again before the source is removed. A program that writes
+  between this last look and the removal can still lose what it wrote.
+- **The same file under two names**, through a second mount, is refused: replacing one name and then removing the
+  other would lose it.
+- **Limits:** directories and special files are refused with a message, because `slopbox` has no recursive copy yet.
+  The owner of a symbolic link is not kept: the library has no call for it. Extended attributes are not
+  kept, and holes in a file are written out. A `mv` that is killed can leave its `.mv-PID-N` file. If the source cannot be
+  removed, both files stay and `mv` fails.
+- **`EXDEV`** is defined in `slopbox/fs.c` while the library of the pinned SDK does not name it.
