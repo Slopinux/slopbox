@@ -661,7 +661,9 @@ int box_move_file(const char *source, const char *destination)
     }
     for (unsigned int i = 0; !made; i++) {
         (void)snprintf(temporary, sizeof temporary, ".mv-%d-%u", (int)getpid(), i);
-        if (S_ISLNK(src.st_mode)) {
+        if (strcmp(temporary, to) == 0) {
+            errno = EEXIST; /* no unfinished copy under the final name */
+        } else if (S_ISLNK(src.st_mode)) {
             made = symlinkat(target, target_dir, temporary) == 0;
         } else {
             output = openat(target_dir, temporary,

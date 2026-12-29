@@ -213,7 +213,8 @@ index of those numbers are in
 - **Problem:** `mv` only called `rename`, which the kernel refuses with `EXDEV` between two filesystems, and also
   between two mounts of one filesystem. So a file could not be moved from `/tmp` to a disk.
 - **Choice:** only after `EXDEV`, `mv` copies the file and then removes the source, as POSIX says. The copy is made
-  in the directory of the destination under a name of its own, `.mv-PID-N`, readable only by its owner. It gets the
+  in the directory of the destination under a name of its own, `.mv-PID-N`, readable only by its owner. N counts up
+  to 99 while the name is taken or is that of the destination. The copy gets the
   owner, group, mode and times, goes to the disk (`fsync`), and then replaces the destination with `rename`. The
   source is removed last. So a destination never holds half a file, a symbolic link there is replaced and not
   followed, and a failure at any point leaves at least one whole file.

@@ -115,6 +115,47 @@ refuses "mv over a file on a full filesystem" "No space left" big away/victim
 [ "$(cat away/victim)" = before ] || fail "a failed mv changed the destination"
 [ -z "$(find away -name '.mv-*')" ] || fail "a failed mv left its unfinished copy"
 
+# The destination can be the name that mv would take first for its unfinished copy. Then it must take
+# another one, or everybody sees the half file under the final name.
+cat >own-name.sl <<'OWN'
+# own-name.sl SOURCE N: exec keeps the PID that is in the names. The next N of them are taken already.
+taken=0
+while [ "$taken" -lt "$2" ]; do
+    taken=$((taken + 1))
+    : >away/.mv-$$-$taken
+done
+echo "away/.mv-$$-0" >own-name
+exec /bin/mv "$1" "away/.mv-$$-0"
+OWN
+no_copies() {
+    find away -name '.mv-*' | while read -r copy; do rm "$copy"; done
+}
+own_name() { # NAME TEXT SOURCE N: the move fails with TEXT, and nothing has the final name
+    status=0
+    said=$(slopsh own-name.sl "$3" "$4" 2>&1) || status=$?
+    [ "$status" -eq 1 ] || fail "$1: status $status, not 1: $said"
+    contains "$1" "$said" "$2"
+    name=$(cat own-name)
+    [ ! -e "$name" ] && [ ! -L "$name" ] || fail "$1: there is $name"
+    [ "$(find away -name '.mv-*' | wc -l)" -eq "$4" ] || fail "$1: other files: $(find away -name '.mv-*')"
+    no_copies
+}
+own_name "mv to its own first name, disk full" "No space left" big 0
+[ "$(wc -c <big)" = "$size" ] || fail "a failed mv changed the source"
+printf 'whole\n' >file
+ln -s nowhere link
+own_name "mv to the only free name" "File exists" file 99
+own_name "mv of a symbolic link to the only free name" "File exists" link 99
+[ "$(cat file) $(readlink link)" = "whole nowhere" ] || fail "a refused mv changed the source"
+slopsh own-name.sl file 98
+[ "$(cat "$(cat own-name)")" = whole ] || fail "mv to its own first name lost the file"
+[ ! -e file ] || fail "mv to its own first name left the source"
+[ "$(find away -name '.mv-*' | wc -l)" -eq 99 ] || fail "mv to its own first name left another file"
+no_copies
+slopsh own-name.sl link 0
+[ "$(readlink "$(cat own-name)")" = nowhere ] || fail "mv to its own first name lost the link"
+rm "$(cat own-name)"
+
 # Both names are one file when a filesystem is mounted twice.
 mkdir again
 mount -t none -o bind /tmp/work/away /tmp/work/again
