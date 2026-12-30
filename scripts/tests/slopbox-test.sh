@@ -400,6 +400,17 @@ printf 's\n' >mv-slash-src/x
 check_status "mv directory with trailing slash" 0 "$BOX" mv mv-slash-src/ mv-slash-dest
 check_exists "mv trailing slash result" mv-slash-dest/mv-slash-src/x
 check_missing "mv trailing slash source" mv-slash-src
+# Two names of one file, and one name twice (issue #15).
+printf 'one\n' >mv-one
+ln mv-one mv-two
+check_status "mv to another name of the same file" 0 "$BOX" mv mv-one mv-two
+check_missing "mv to another name of the same file removes the source" mv-one
+check_output "mv to another name of the same file keeps the file" "one" cat mv-two
+check_status "mv of a file to itself" 1 "$BOX" mv mv-two ./mv-two
+ln mv-two mv-one
+check_status "mv of a file with two names to itself" 1 "$BOX" mv mv-two "$PWD/mv-two"
+check_output "mv of a file to itself keeps the file" "one 2" \
+    echo "$(cat mv-two) $(stat -c %h mv-two)"
 check_status "mv missing" 1 "$BOX" mv missing-source nowhere
 
 # ln/readlink.

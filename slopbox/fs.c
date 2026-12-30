@@ -535,6 +535,58 @@ int cmd_cp(int argc, char **argv)
     return result == 0 ? 0 : 1;
 }
 
+/* Whether PATH, seen from the directory BASE, is the entry LEAF of the directory PARENT. */
+static int is_entry(int base, const char *path, const struct stat *parent, const char *leaf)
+{
+    const char *name;
+    struct stat st;
+    int fd;
+    int result;
+
+    fd = box_open_parent(base, path, &name);
+    if (fd < 0)
+        return 0;
+    result = fstat(fd, &st) == 0 && st.st_dev == parent->st_dev &&
+             st.st_ino == parent->st_ino && strcmp(name, leaf) == 0;
+    (void)close(fd);
+    return result;
+}
+
+/* rename() does nothing if both names lead to one file. Then this removes the name SOURCE, or
+ * refuses if there is only one name. Returns 1 if it is no such case. */
+static int move_same_file(const char *source, const char *destination)
+{
+    struct stat src, dst, directory;
+    const char *leaf;
+    int parent;
+    int same;
+
+    if (lstat(source, &src) != 0 || lstat(destination, &dst) != 0 || S_ISDIR(src.st_mode) ||
+        src.st_dev != dst.st_dev || src.st_ino != dst.st_ino)
+        return 1;
+    parent = box_open_parent(AT_FDCWD, destination, &leaf);
+    if (parent < 0 || fstat(parent, &directory) != 0) {
+        box_perror(destination);
+        if (parent >= 0)
+            (void)close(parent);
+        return -1;
+    }
+    same = is_entry(AT_FDCWD, source, &directory, leaf);
+    (void)close(parent);
+    if (same) {
+        box_error("%s and %s are the same file", source, destination);
+        return -1;
+    }
+    /* FAT finds a file in capital and small letters: that is still its only name. */
+    if (src.st_nlink < 2)
+        return 1;
+    if (unlink(source) != 0) {
+        box_perror(source);
+        return -1;
+    }
+    return 0;
+}
+
 int cmd_mv(int argc, char **argv)
 {
     struct stat st;
@@ -561,30 +613,16 @@ int cmd_mv(int argc, char **argv)
             return 1;
         }
     }
-    result = rename(argv[1], target == NULL ? argv[2] : target);
-    if (result != 0 && errno == EXDEV)
-        result = box_move_file(argv[1], target == NULL ? argv[2] : target);
-    else if (result != 0)
-        box_perror(argv[1]);
+    result = move_same_file(argv[1], target == NULL ? argv[2] : target);
+    if (result > 0) {
+        result = rename(argv[1], target == NULL ? argv[2] : target);
+        if (result != 0 && errno == EXDEV)
+            result = box_move_file(argv[1], target == NULL ? argv[2] : target);
+        else if (result != 0)
+            box_perror(argv[1]);
+    }
     free(target);
     return result == 0 ? 0 : 1;
-}
-
-/* Whether PATH, seen from the directory BASE, is the entry LEAF of the directory PARENT. */
-static int is_entry(int base, const char *path, const struct stat *parent, const char *leaf)
-{
-    const char *name;
-    struct stat st;
-    int fd;
-    int result;
-
-    fd = box_open_parent(base, path, &name);
-    if (fd < 0)
-        return 0;
-    result = fstat(fd, &st) == 0 && st.st_dev == parent->st_dev &&
-             st.st_ino == parent->st_ino && strcmp(name, leaf) == 0;
-    (void)close(fd);
-    return result;
 }
 
 /* Puts a link to TARGET in the place of the existing LINK. It is made under a temporary name,

@@ -36,6 +36,9 @@ ln -f notes.txt f/kept 2>/dev/null || status=$?
 [ "$(cat f/kept)" = "on a stick" ] || fail "ln -f lost the file"
 mv notes.txt f/moved
 [ "$(cat f/moved)" = new ] || fail "mv wrote something else"
+# For FAT these are one name, which must not be removed as if there were another.
+mv f/moved f/Moved || fail "mv of a file to its name in other letters fails"
+[ "$(cat f/moved)" = new ] || fail "mv lost a file when only the letters were others"
 
 umount /tmp/f
 mount -t vfat /dev/ram0 /tmp/f
