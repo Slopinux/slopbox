@@ -241,6 +241,46 @@ printf 'x' >rm-guard/sub/file
 check_status "rm accepts ./prefix" 0 "$BOX" rm -rf ./rm-guard
 check_missing "rm ./prefix result" rm-guard
 
+# rm -r goes on after an error and names the whole path (issue #10). root may remove everything.
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p rm-on/a/b rm-on/c/d rm-on/e
+    touch rm-on/a/1 rm-on/a/b/kept rm-on/c/d/2 rm-on/e/3 rm-on/4
+    chmod 555 rm-on/a/b
+    "$BOX" rm -rf rm-on 2>rm-on-err
+    check_output "rm -r reports only the real error" "1 rm: rm-on/a/b/kept: Permission denied" \
+        echo "$? $(cat rm-on-err)"
+    check_output "rm -r removes everything else" "rm-on
+rm-on/a
+rm-on/a/b
+rm-on/a/b/kept" find rm-on
+    chmod 755 rm-on/a/b
+fi
+mkdir -p rm-slash/a
+check_status "rm -r of a directory with slashes" 0 "$BOX" rm -r rm-slash//
+check_missing "rm -r of a directory with slashes result" rm-slash
+# Deeper than the longest path that the kernel takes, and than the descriptors that are allowed.
+"$PYTHON" - <<'PY'
+import os
+
+os.mkdir("deep")
+os.chdir("deep")
+for level in range(5000):
+    open("file", "x").close()
+    os.mkdir("directory")
+    os.chdir("directory")
+PY
+few() {
+    (ulimit -n 50 && exec "$@")
+}
+few "$BOX" find deep >deep-found 2>>"$log"
+check_output "find in a deep tree" "0 10001 5000" \
+    echo "$? $(wc -l <deep-found) $(grep -c '^deep/.*/file$\|^deep/file$' deep-found)"
+check_output "find gives whole paths" "50004" \
+    awk 'length > longest { longest = length } END { print longest }' deep-found
+check_status "rm -r of a deep tree" 0 few "$BOX" rm -r deep
+check_missing "rm -r of a deep tree result" deep
+check_status "rm -r stays in the tree" 0 "$PYTHON" "$root/scripts/tests/slopbox-rm-race-test.py" "$BOX"
+
 # cp/mv.
 printf 'copy me\n' >cp-source
 check_status "cp" 0 "$BOX" cp cp-source cp-dest

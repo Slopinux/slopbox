@@ -230,6 +230,18 @@ contains "date -s as an ordinary user" "$said" "date 1"
 contains "the accounts after the refused mv" "$(cat /etc/passwd)" "root:"
 umount /tmp/work/away
 
+# Something is mounted in the middle of a tree: only that stays (issue #10).
+mkdir -p tree/a tree/b/mounted tree/c/d
+touch tree/a/1 tree/b/2 tree/c/d/3 tree/4
+mount -t tmpfs tmpfs /tmp/work/tree/b/mounted
+status=0
+said=$(rm -rf tree 2>&1) || status=$?
+[ "$status $said" = "1 rm: tree/b/mounted: Device or resource busy" ] || fail "rm -r: $status $said"
+[ "$(find tree)" = "$(printf 'tree\ntree/b\ntree/b/mounted')" ] || fail "rm -r left $(find tree)"
+umount /tmp/work/tree/b/mounted
+rm -r tree
+[ ! -e tree ] || fail "rm -r left the tree"
+
 contains ps "$(ps)" sloplogd
 kill -0 $$ || fail "kill -0 does not find this shell"
 sleep 1000 &

@@ -344,6 +344,65 @@ int cmd_rmdir(int argc, char **argv)
     return result;
 }
 
+static int remove_entry(struct box_walk *walk, int parent, const char *name, const char *path,
+                        int flags)
+{
+    if (unlinkat(parent, name, flags) != 0 && !(walk->ignore_missing && errno == ENOENT)) {
+        box_perror(path);
+        return -1;
+    }
+    return 0;
+}
+
+static int remove_file(struct box_walk *walk, int parent, const char *name, const char *path,
+                       const struct stat *st)
+{
+    if (S_ISDIR(st->st_mode))
+        return 0;
+    /* Only an operand can end with a slash. */
+    if (path[strlen(path) - 1] == '/') {
+        box_error("%s: not a directory", path);
+        return -1;
+    }
+    return remove_entry(walk, parent, name, path, 0);
+}
+
+static int remove_directory(struct box_walk *walk, int parent, const char *name, const char *path)
+{
+    return remove_entry(walk, parent, name, path, AT_REMOVEDIR);
+}
+
+static int remove_tree(const char *path, int force)
+{
+    struct box_walk walk = { remove_file, remove_directory, force, NULL };
+    size_t length = strlen(path);
+    char *copy = strdup(path);
+    const char *name;
+    int parent;
+    int result;
+
+    if (copy == NULL) {
+        box_perror(path);
+        return -1;
+    }
+    /* Without the slashes at its end a symbolic link stays one. */
+    while (length > 1 && copy[length - 1] == '/')
+        copy[--length] = '\0';
+    parent = box_open_parent(AT_FDCWD, copy, &name);
+    if (parent < 0) {
+        int missing = force && errno == ENOENT;
+
+        if (!missing)
+            box_perror(path);
+        free(copy);
+        return missing ? 0 : -1;
+    }
+    result = box_walk_tree(&walk, parent, name, path);
+    (void)close(parent);
+    free(copy);
+    return result;
+}
+
 int cmd_rm(int argc, char **argv)
 {
     int force = 0;
@@ -374,7 +433,7 @@ int cmd_rm(int argc, char **argv)
             continue;
         }
         if (recursive) {
-            if (box_remove_tree(argv[i], force) != 0)
+            if (remove_tree(argv[i], force) != 0)
                 result = 1;
         } else {
             struct stat st;

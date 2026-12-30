@@ -42,7 +42,17 @@ int box_grow(char **data, size_t *capacity);
 void box_input_error(const char *name, const char *what);
 
 int box_safe_removal(const char *path);
-int box_remove_tree(const char *path, int force);
+
+/* Each function returns 0, or -1 after its message. */
+struct box_walk {
+    int (*visit)(struct box_walk *walk, int parent, const char *name, const char *path,
+                 const struct stat *st);
+    /* After everything in the directory, if there was no error in it. May be NULL. */
+    int (*leave)(struct box_walk *walk, int parent, const char *name, const char *path);
+    int ignore_missing; /* what is gone when it is looked at is no error */
+    const void *options;
+};
+int box_walk_tree(struct box_walk *walk, int parent, const char *name, const char *path);
 
 int box_open_parent(int base, const char *path, const char **leaf);
 enum box_kind { BOX_FILE, BOX_SYMLINK, BOX_HARDLINK };

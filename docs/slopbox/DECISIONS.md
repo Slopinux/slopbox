@@ -31,6 +31,7 @@ index of those numbers are in
   unlinks the link itself and never descends into its target. Ancestors named
   by the caller are resolved by the kernel before the first open (path name
   semantics), but no descendant lookup or removal uses the mutable pathname.
+  (slopbox-007 keeps these rules for deep trees too.)
 - **Tests:** host `slopbox-test` covers live and dangling destination symlinks,
   set-ID clearing with `cp -p`, trailing-slash directory symlinks and nested
   symlinks; run in regular and UBSan builds.
@@ -283,3 +284,17 @@ index of those numbers are in
   that, a command that needs more than 16 MiB limits itself (`RLIMIT_DATA`) to three quarters of the memory that
   `/proc/meminfo` calls available. The kernel would otherwise promise more than it has and then end some process.
 - **Changed:** after an error in the middle of the input, `grep`, `uniq` and `cut` have already printed what came before.
+
+## slopbox-007 — `rm -r` and `find` in trees of any depth
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#10). It changes the `rm -r` part of D-224.
+
+- **Problem:** both kept one descriptor open for each level, so about 1,000 levels were too many. `rm -r` stopped at
+  the first error and named only the last part of the path.
+- **Choice:** both use `slopbox/walk.c`. It reads the names in a directory, and keeps the last 32 levels open. A level
+  above those is opened again through `..` of its child. Nothing is recursive, so the depth is limited only by the memory.
+- **It cannot be led out of the tree.** Names are looked up only in the open directory, never through a symbolic link,
+  and an opened directory must be the one that was looked at (device and inode), as before. This holds for `..` too: if
+  somebody moved the child elsewhere meanwhile, the inode is another one, and the command stops there with an error.
+- **`rm -r` goes on after an error**, prints whole paths and ends with status 1. A directory in which something stayed
+  is not tried, so there is one message for each real problem.
