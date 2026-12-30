@@ -259,23 +259,39 @@ mkdir -p rm-slash/a
 check_status "rm -r of a directory with slashes" 0 "$BOX" rm -r rm-slash//
 check_missing "rm -r of a directory with slashes result" rm-slash
 # Deeper than the longest path that the kernel takes, and than the descriptors that are allowed.
-"$PYTHON" - <<'PY'
+# overlayfs, as in CI's container, takes only a path of 4096 bytes, about 800 levels.
+levels=$("$PYTHON" - <<'PY'
+import errno
 import os
 
 os.mkdir("deep")
 os.chdir("deep")
-for level in range(5000):
-    open("file", "x").close()
-    os.mkdir("directory")
-    os.chdir("directory")
+levels = 0
+try:
+    while levels < 5000:
+        open("file", "x").close()
+        os.mkdir("directory")
+        os.chdir("directory")
+        levels += 1
+except OSError as error:
+    if error.errno != errno.ENAMETOOLONG:
+        raise
+    # The last level is an empty directory, as in the other case.
+    if os.path.exists("file"):
+        os.unlink("file")
+    if os.path.exists("directory"):
+        os.rmdir("directory")
+print(levels)
 PY
+)
+check_status "a deep tree" 0 test "$levels" -ge 400
 few() {
     (ulimit -n 50 && exec "$@")
 }
 few "$BOX" find deep >deep-found 2>>"$log"
-check_output "find in a deep tree" "0 10001 5000" \
+check_output "find in a deep tree" "0 $((2 * levels + 1)) $levels" \
     echo "$? $(wc -l <deep-found) $(grep -c '^deep/.*/file$\|^deep/file$' deep-found)"
-check_output "find gives whole paths" "50004" \
+check_output "find gives whole paths" "$((10 * levels + 4))" \
     awk 'length > longest { longest = length } END { print longest }' deep-found
 check_status "rm -r of a deep tree" 0 few "$BOX" rm -r deep
 check_missing "rm -r of a deep tree result" deep
@@ -522,6 +538,8 @@ fi
 # clear (issue #14): boot.sl looks at what it does to a real console.
 escape=$(printf '\033')
 check_contains "clear empties the screen" "$escape[H$escape[2J" "$BOX" clear
+check_output "clear ends in the first column for the kernel too" "0d" \
+    sh -c '"$1" clear | tail -c 1 | xxd -p' sh "$BOX"
 check_not_contains "clear keeps the lines above the screen" "$escape[3J" "$BOX" clear
 check_not_contains "clear is no full reset" "${escape}c" "$BOX" clear
 check_status "clear takes no operand" 2 "$BOX" clear x
