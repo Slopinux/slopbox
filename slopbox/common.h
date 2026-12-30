@@ -26,6 +26,21 @@ int box_glob_match(const char *pattern, const char *text);
 
 void box_mode_string(mode_t mode, char result[11]);
 int box_read_all(FILE *stream, char **data, size_t *length);
+
+/* Start with only fd set, the rest 0, and free data at the end. */
+struct box_lines {
+    int fd;
+    char *data;
+    size_t start, end, capacity;
+    int finished;
+    const char *line;
+    size_t length;
+    int has_newline;
+};
+int box_next_line(struct box_lines *lines);
+int box_grow(char **data, size_t *capacity);
+void box_input_error(const char *name, const char *what);
+
 int box_safe_removal(const char *path);
 int box_remove_tree(const char *path, int force);
 

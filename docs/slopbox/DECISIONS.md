@@ -269,3 +269,17 @@ index of those numbers are in
   The system has the new time in both cases.
 - **`clock_settime`** is not in the library yet, so `slopbox/system.c` calls its general entry to the kernel,
   `slop_syscall6`, which no public header names. When the library has the function, use that.
+
+## slopbox-006 — Files that are larger than the memory
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#9).
+
+- **Problem:** `tail`, `grep`, `sort`, `uniq`, `cut` and `xxd -r` read the whole input into memory. With a large file
+  the kernel ended them, and in a pipe one saw only that nothing came out.
+- **Choice:** `tail` reads a file from its end, and from a pipe it keeps only what can belong to the last lines. It
+  begins at the present position of standard input, as before. `grep`, `uniq`, `cut` and `xxd -r` keep one line, `uniq`
+  two. `sort` needs everything, but no longer keeps a second copy of each line.
+- **When the memory is too small** for a line, or for the input of `sort`, there is a message and an error status. For
+  that, a command that needs more than 16 MiB limits itself (`RLIMIT_DATA`) to three quarters of the memory that
+  `/proc/meminfo` calls available. The kernel would otherwise promise more than it has and then end some process.
+- **Changed:** after an error in the middle of the input, `grep`, `uniq` and `cut` have already printed what came before.

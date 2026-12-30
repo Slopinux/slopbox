@@ -280,9 +280,8 @@ int cmd_cut(int argc, char **argv)
     for (int i = first; i < argc && !write_failed; i++) {
         FILE *in;
         int close_it;
-        char *data;
-        size_t length;
-        size_t position = 0;
+        struct box_lines lines = { 0 };
+        int got = 0;
 
         in = box_open_input(argv[i], &close_it);
         if (in == NULL) {
@@ -290,35 +289,24 @@ int cmd_cut(int argc, char **argv)
             result = 1;
             continue;
         }
-        if (box_read_all(in, &data, &length) != 0) {
-            box_perror(argv[i]);
-            if (close_it)
-                (void)fclose(in);
+        lines.fd = fileno(in);
+        while (!write_failed && (got = box_next_line(&lines)) > 0) {
+            if (process_line(stdout, lines.line, lines.length, lines.has_newline, fields,
+                             delimiter, suppress, &list) != 0) {
+                box_write_error();
+                result = 1;
+                write_failed = 1;
+            }
+        }
+        free(lines.data);
+        if (got < 0) {
+            box_input_error(argv[i], "a line");
             result = 1;
-            continue;
         }
         if (close_it && fclose(in) != 0) {
             box_perror(argv[i]);
             result = 1;
         }
-        while (position < length) {
-            size_t end = position;
-
-            while (end < length && data[end] != '\n')
-                end++;
-            if (process_line(stdout, data + position, end - position,
-                             end < length, fields, delimiter, suppress,
-                             &list) != 0) {
-                box_write_error();
-                result = 1;
-                write_failed = 1;
-                break;
-            }
-            if (end == length)
-                break;
-            position = end + 1;
-        }
-        free(data);
     }
     free(list.items);
     return result;

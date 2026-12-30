@@ -236,6 +236,17 @@ sleep 1000 &
 kill -TERM $!
 wait $! && fail "a killed sleep ended with status 0"
 
+# Without a limit of their own the kernel would end these, or something else, for the memory.
+for command in grep sort tail; do
+    status=0
+    case "$command" in
+        grep) said=$(grep x /dev/zero 2>&1) || status=$? ;;
+        *) said=$(slopbox "$command" /dev/zero 2>&1) || status=$? ;;
+    esac
+    [ "$status" -ne 0 ] || fail "$command of an endless line has status 0"
+    contains "$command of an endless line" "$said" "too large for the memory"
+done
+
 mkdir mnt
 for options in exec,relatime,mode=755 strictatime,mode=755; do
     mount -t tmpfs -o "$options" tmpfs /tmp/work/mnt

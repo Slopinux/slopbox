@@ -1138,6 +1138,56 @@ b" sh -c "printf 'b\na' | '$BOX' sort"
 check_status "sort missing file" 1 "$BOX" sort no-such-file
 check_status "sort unknown option" 2 "$BOX" sort -x
 
+# Input that is larger than the memory (issue #9): 22 MB, and 4 MiB of memory.
+small() {
+    (ulimit -d 4096 && exec "$@")
+}
+seq 1000001 4000000 | sed 's/$/:x/' >large
+{ cat large; printf 'end\000'; } >large-open
+# same NAME EXPECTED-COMMAND COMMAND: both print the same.
+same() {
+    sh -c "$2" >large-expected
+    if small sh -c "$3" sh "$BOX" >large-out 2>>"$log"; then pass; else fail "$1: status $?"; fi
+    check_file_equal "$1" large-expected large-out
+}
+for lines in 0 1 2 100000; do
+    for file in large large-open lines tail-unterminated; do
+        same "tail -n $lines of $file" "tail -n $lines $file" "\"\$1\" tail -n $lines $file"
+        same "tail -n $lines of $file in a pipe" "tail -n $lines $file" \
+            "cat $file | \"\$1\" tail -n $lines"
+    done
+done
+same "tail from the present position" "echo 4000000:x" \
+    '{ head -n 1 >&2; "$1" tail -n 1; } <large'
+same "tail reads nothing before the present position" ":" \
+    'exec <large; cat >/dev/null; "$1" tail'
+same "tail of a file without a size" "cat /proc/version" '"$1" tail /proc/version'
+same "tail of a file that is shorter than its size" "cat /sys/devices/system/cpu/online" \
+    '"$1" tail /sys/devices/system/cpu/online'
+same "grep of a large file" "grep 99: large" '"$1" grep 99: large'
+same "grep -vc of a large file" "grep -vc 99: large" '"$1" grep -vc 99: large'
+same "uniq of a large file" "cat large" '"$1" uniq large'
+same "cut of a large file" "cut -b 2-4 large" '"$1" cut -b 2-4 large'
+same "cut -f of a large file" "cut -d : -f 1 large" '"$1" cut -d : -f 1 large'
+same "xxd -r of a large file" "head -c 6000000 large" '"$1" head -n 600000 large | "$1" xxd | "$1" xxd -r'
+same "xxd -rp of a large file" "cat large" '"$1" xxd -p large | "$1" xxd -rp'
+head -c 6000000 /dev/zero >large-line
+for command in 'cat large-line | "$1" tail' '"$1" grep x large-line' '"$1" uniq large-line' \
+    '"$1" cut -b 1 large-line' '"$1" xxd -r large-line' '"$1" sort large-line' '"$1" sort large'; do
+    small sh -c "$command" sh "$BOX" >/dev/null 2>large-err
+    status=$?
+    if [ "$status" -ne 0 ] && grep -q 'too large for the memory' large-err; then
+        pass
+    else
+        fail "$command: status $status, $(cat large-err)"
+    fi
+done
+same "tail of one large line" "cat large-line" '"$1" tail large-line'
+check_output "sort adds the last newline of each file" "a
+b
+c" sh -c "printf 'c\nb' >sort-open; '$BOX' sort sort-open sort-b"
+check_output "sort of nothing" "" sh -c "'$BOX' sort /dev/null"
+
 # ps and kill.
 ps_output=$("$BOX" ps 2>>"$log")
 ps_status=$?

@@ -11,13 +11,13 @@
 #include "common.h"
 
 struct line {
-    char *text;
+    const char *text;
     size_t length;
 };
 
-struct line_array {
-    struct line *items;
-    size_t count;
+struct input {
+    char *data;
+    size_t length;
     size_t capacity;
 };
 
@@ -27,67 +27,54 @@ struct sort_options {
     int unique;
 };
 
-static void free_lines(struct line_array *lines)
+/* Adds a file, and a newline if its last line has none. */
+static int read_input(FILE *in, struct input *input)
 {
-    for (size_t i = 0; i < lines->count; i++)
-        free(lines->items[i].text);
-    free(lines->items);
-    lines->items = NULL;
-    lines->count = 0;
-    lines->capacity = 0;
-}
+    size_t start = input->length;
 
-static int append_line(struct line_array *lines, const char *text, size_t length)
-{
-    char *copy;
+    for (;;) {
+        ssize_t got;
 
-    if (lines->count == lines->capacity) {
-        size_t capacity = lines->capacity == 0 ? 32 : lines->capacity * 2;
-        struct line *grown;
-
-        if (capacity < lines->capacity ||
-            capacity > (size_t)-1 / sizeof *lines->items)
+        /* One byte stays free for the newline. */
+        if (input->capacity - input->length < 2 &&
+            box_grow(&input->data, &input->capacity) != 0)
             return -1;
-        grown = realloc(lines->items, capacity * sizeof *lines->items);
-        if (grown == NULL)
+        got = read(fileno(in), input->data + input->length,
+                   input->capacity - input->length - 1);
+        if (got < 0)
             return -1;
-        lines->items = grown;
-        lines->capacity = capacity;
-    }
-    copy = malloc(length + 1);
-    if (copy == NULL)
-        return -1;
-    memcpy(copy, text, length);
-    copy[length] = '\0';
-    lines->items[lines->count].text = copy;
-    lines->items[lines->count].length = length;
-    lines->count++;
-    return 0;
-}
-
-static int read_lines(FILE *in, struct line_array *lines)
-{
-    char *data;
-    size_t length;
-    size_t position = 0;
-
-    if (box_read_all(in, &data, &length) != 0)
-        return -1;
-    while (position < length) {
-        size_t end = position;
-
-        while (end < length && data[end] != '\n')
-            end++;
-        if (append_line(lines, data + position, end - position) != 0) {
-            free(data);
-            return -1;
-        }
-        if (end == length)
+        if (got == 0)
             break;
-        position = end + 1;
+        input->length += (size_t)got;
     }
-    free(data);
+    if (input->length > start && input->data[input->length - 1] != '\n')
+        input->data[input->length++] = '\n';
     return 0;
+}
+
+/* The lines of the input, with room for as many again after them, or NULL. */
+static struct line *split_lines(const struct input *input, size_t *count)
+{
+    const char *text = input->data;
+    const char *end = input->data + input->length;
+    struct line *items;
+
+    *count = 0;
+    for (size_t i = 0; i < input->length; i++)
+        *count += text[i] == '\n';
+    if (*count > (size_t)-1 / (2 * sizeof *items))
+        return NULL;
+    items = malloc(*count * 2 * sizeof *items);
+    if (items == NULL)
+        return NULL;
+    for (size_t i = 0; i < *count; i++) {
+        const char *newline = memchr(text, '\n', (size_t)(end - text));
+
+        items[i].text = text;
+        items[i].length = (size_t)(newline - text);
+        text = newline + 1;
+    }
+    return items;
 }
 
 struct number {
@@ -200,9 +187,6 @@ static int compare_lines(const struct line *left, const struct line *right,
     return options->reverse ? -result : result;
 }
 
-/* GCC's analyzer cannot follow pointers stored in a reallocated array. */
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wanalyzer-malloc-leak"
 static void merge(struct line *items, struct line *scratch, size_t left,
                   size_t middle, size_t right,
                   const struct sort_options *options)
@@ -223,7 +207,6 @@ static void merge(struct line *items, struct line *scratch, size_t left,
         scratch[out++] = items[j++];
     memcpy(items + left, scratch + left, (right - left) * sizeof *items);
 }
-#pragma GCC diagnostic pop
 
 static void merge_sort(struct line *items, struct line *scratch, size_t left,
                        size_t right, const struct sort_options *options)
@@ -238,34 +221,29 @@ static void merge_sort(struct line *items, struct line *scratch, size_t left,
     merge(items, scratch, left, middle, right, options);
 }
 
-static void remove_duplicates(struct line_array *lines,
-                              const struct sort_options *options)
+/* Keeps the first of equal lines. Returns how many there are then. */
+static size_t remove_duplicates(struct line *items, size_t count,
+                                const struct sort_options *options)
 {
     size_t out = 0;
 
-    for (size_t i = 0; i < lines->count; i++) {
-        if (out != 0 &&
-            compare_lines(&lines->items[out - 1], &lines->items[i],
-                          options) == 0) {
-            free(lines->items[i].text);
-        } else {
-            if (out != i)
-                lines->items[out] = lines->items[i];
-            out++;
-        }
+    for (size_t i = 0; i < count; i++) {
+        if (out == 0 || compare_lines(&items[out - 1], &items[i], options) != 0)
+            items[out++] = items[i];
     }
-    lines->count = out;
+    return out;
 }
 
 int cmd_sort(int argc, char **argv)
 {
     struct sort_options options;
-    struct line_array lines;
+    struct input input = { NULL, 0, 0 };
+    struct line *items;
+    size_t count;
     int first = 1;
     int result = 0;
 
     (void)memset(&options, 0, sizeof options);
-    (void)memset(&lines, 0, sizeof lines);
     while (first < argc) {
         const char *argument = argv[first];
 
@@ -288,67 +266,54 @@ int cmd_sort(int argc, char **argv)
         first++;
     }
     if (first == argc) {
-        if (read_lines(stdin, &lines) != 0) {
-            box_perror("(standard input)");
-            free_lines(&lines);
+        static char *dash[] = { (char *)"sort", (char *)"-" };
+
+        argv = dash;
+        argc = 2;
+        first = 1;
+    }
+    for (int i = first; i < argc; i++) {
+        int close_it;
+        FILE *in = box_open_input(argv[i], &close_it);
+
+        if (in == NULL) {
+            box_perror(argv[i]);
+            free(input.data);
             return 1;
         }
-    } else {
-        for (int i = first; i < argc; i++) {
-            FILE *in;
-
-            if (strcmp(argv[i], "-") == 0) {
-                in = stdin;
-            } else {
-                in = fopen(argv[i], "rb");
-                if (in == NULL) {
-                    box_perror(argv[i]);
-                    free_lines(&lines);
-                    return 1;
-                }
-            }
-            if (read_lines(in, &lines) != 0) {
-                box_perror(argv[i]);
-                free_lines(&lines);
-                if (in != stdin)
-                    (void)fclose(in);
-                return 1;
-            }
-            if (in != stdin && fclose(in) != 0) {
-                box_perror(argv[i]);
-                free_lines(&lines);
-                return 1;
-            }
+        if (read_input(in, &input) != 0) {
+            box_input_error(close_it ? argv[i] : "(standard input)", "the input");
+            free(input.data);
+            return 1;
+        }
+        if (close_it && fclose(in) != 0) {
+            box_perror(argv[i]);
+            free(input.data);
+            return 1;
         }
     }
-    if (lines.count > 1) {
-        struct line *scratch;
-
-        if (lines.count > (size_t)-1 / sizeof *scratch) {
-            box_error("out of memory");
-            free_lines(&lines);
-            return 1;
-        }
-        scratch = malloc(lines.count * sizeof *scratch);
-        if (scratch == NULL) {
-            box_error("out of memory");
-            free_lines(&lines);
-            return 1;
-        }
-        merge_sort(lines.items, scratch, 0, lines.count, &options);
-        free(scratch);
+    if (input.length == 0) {
+        free(input.data);
+        return 0;
     }
+    items = split_lines(&input, &count);
+    if (items == NULL) {
+        box_error("the input is too large for the memory");
+        free(input.data);
+        return 1;
+    }
+    merge_sort(items, items + count, 0, count, &options);
     if (options.unique)
-        remove_duplicates(&lines, &options);
-    for (size_t i = 0; i < lines.count; i++) {
-        if (fwrite(lines.items[i].text, 1, lines.items[i].length, stdout) !=
-                lines.items[i].length ||
-            fputc('\n', stdout) == EOF) {
+        count = remove_duplicates(items, count, &options);
+    for (size_t i = 0; i < count; i++) {
+        /* With its newline, which is there for every line. */
+        if (fwrite(items[i].text, 1, items[i].length + 1, stdout) != items[i].length + 1) {
             box_write_error();
             result = 1;
             break;
         }
     }
-    free_lines(&lines);
+    free(items);
+    free(input.data);
     return result;
 }

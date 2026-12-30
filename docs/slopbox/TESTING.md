@@ -20,6 +20,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   issue #134 swapped-directory race in the guest.
   `scripts/tests/slopbox-syscall-test.py` runs a command while the kernel refuses one system call. With it the
   suite tests `cp` as on a filesystem without `O_TMPFILE` (slopbox-004).
+  Commands that read lines also get 22 MB of input and lines of 6 MB with a limit of 4 MiB for their memory
+  (slopbox-006); `boot.sl` gives them an endless line without a limit.
 - `tests/slopbox/fat.sl`, in a booted Slopinux in QEMU — `cp`, `mv` and `ln -f` on a real FAT filesystem on a RAM
   disk, also when it is full. `slopbox-fat-image.py` writes the empty filesystem, and the modules `brd`, `fat` and
   `vfat` come from the host's kernel. `make boot-test-slopbox-fat`, part of `make run-tests`.

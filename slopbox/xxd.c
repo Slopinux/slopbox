@@ -167,12 +167,13 @@ static int dump_forward(FILE *in, FILE *out, const struct xxd_options *options)
     return 0;
 }
 
-static int reverse_plain(const char *data, size_t length, FILE *out)
+/* The two return -3 with errno if the input cannot be read, and -1 after another message. */
+static int reverse_plain(FILE *in, FILE *out)
 {
     int high = -1;
+    int c;
 
-    for (size_t i = 0; i < length; i++) {
-        unsigned char c = (unsigned char)data[i];
+    while ((c = fgetc(in)) != EOF) {
         int value;
 
         if (isspace(c))
@@ -190,6 +191,8 @@ static int reverse_plain(const char *data, size_t length, FILE *out)
             high = -1;
         }
     }
+    if (ferror(in))
+        return -3;
     if (high >= 0) {
         box_error("odd number of hex digits");
         return -1;
@@ -197,29 +200,22 @@ static int reverse_plain(const char *data, size_t length, FILE *out)
     return 0;
 }
 
-static int reverse_normal(const char *data, size_t length, FILE *out)
+static int reverse_normal(struct box_lines *lines, FILE *out)
 {
     unsigned long long current = 0;
     unsigned long long line_number = 0;
-    size_t position = 0;
+    int got;
 
-    while (position < length) {
-        const char *line = data + position;
-        const char *line_end = memchr(line, '\n', length - position);
+    while ((got = box_next_line(lines)) > 0) {
+        const char *line = lines->line;
         const char *colon;
-        size_t line_length;
+        size_t line_length = lines->length;
         unsigned long long offset = 0;
         const char *p;
         int non_space = 0;
         size_t hex_digits = 0;
         int overflow = 0;
 
-        if (line_end == NULL)
-            line_end = data + length;
-        line_length = (size_t)(line_end - line);
-        position = (size_t)(line_end - data);
-        if (position < length)
-            position++;
         line_number++;
         if (line_length > 0 && line[line_length - 1] == '\r')
             line_length--;
@@ -303,7 +299,7 @@ static int reverse_normal(const char *data, size_t length, FILE *out)
             return -1;
         }
     }
-    return 0;
+    return got < 0 ? -3 : 0;
 }
 
 int cmd_xxd(int argc, char **argv)
@@ -423,23 +419,14 @@ int cmd_xxd(int argc, char **argv)
         close_out = 1;
     }
     if (options.reverse) {
-        char *data = NULL;
-        size_t length = 0;
+        struct box_lines lines = { .fd = fileno(in) };
+        int status = options.plain ? reverse_plain(in, out) : reverse_normal(&lines, out);
 
-        if (box_read_all(in, &data, &length) != 0) {
-            box_perror(input_path == NULL ? "standard input" : input_path);
+        if (status == -3)
+            box_input_error(input_path == NULL ? "standard input" : input_path, "a line");
+        if (status != 0)
             result = 1;
-        } else {
-            int status;
-
-            if (options.plain)
-                status = reverse_plain(data, length, out);
-            else
-                status = reverse_normal(data, length, out);
-            if (status != 0)
-                result = 1;
-            free(data);
-        }
+        free(lines.data);
     } else {
         int status = dump_forward(in, out, &options);
 

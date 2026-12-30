@@ -80,29 +80,19 @@ static int grep_stream(FILE *in, const char *label, const char *display,
                        int show_name, const struct grep_options *options,
                        int *found, int *error)
 {
-    char *data;
-    size_t length;
-    size_t position = 0;
+    struct box_lines lines = { .fd = fileno(in) };
+    int got;
     unsigned long line_number = 0;
     unsigned long matches = 0;
 
-    if (box_read_all(in, &data, &length) != 0) {
-        box_perror(label);
-        *error = 1;
-        return 0;
-    }
-    while (position < length) {
-        size_t end = position;
-
-        while (end < length && data[end] != '\n')
-            end++;
+    while ((got = box_next_line(&lines)) > 0) {
         line_number++;
-        if (contains(data + position, end - position, options) !=
+        if (contains(lines.line, lines.length, options) !=
             options->invert) {
             *found = 1;
             matches++;
             if (options->quiet) {
-                free(data);
+                free(lines.data);
                 return 1;
             }
             if (options->list_files) {
@@ -110,24 +100,26 @@ static int grep_stream(FILE *in, const char *label, const char *display,
                     box_write_error();
                     *error = 1;
                 }
-                free(data);
+                free(lines.data);
                 return 0;
             }
             if (!options->count &&
                 (write_prefix(display, show_name, line_number,
                               options->line_number) != 0 ||
-                 fwrite(data + position, 1, end - position, stdout) !=
-                     end - position ||
+                 fwrite(lines.line, 1, lines.length, stdout) != lines.length ||
                  fputc('\n', stdout) == EOF)) {
                 box_write_error();
                 *error = 1;
-                free(data);
+                free(lines.data);
                 return 0;
             }
         }
-        if (end == length)
-            break;
-        position = end + 1;
+    }
+    free(lines.data);
+    if (got < 0) {
+        box_input_error(label, "a line");
+        *error = 1;
+        return 0;
     }
     if (options->count) {
         if ((show_name && printf("%s:", display) < 0) ||
@@ -136,7 +128,6 @@ static int grep_stream(FILE *in, const char *label, const char *display,
             *error = 1;
         }
     }
-    free(data);
     return 0;
 }
 
