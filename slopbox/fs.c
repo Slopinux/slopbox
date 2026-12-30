@@ -110,6 +110,38 @@ static void free_names(char **names, size_t count)
     free(names);
 }
 
+/* Prints a name. On a terminal each control character, also those of two bytes in UTF-8, and
+ * each byte that is no UTF-8 is a '?', so that a name cannot change the terminal. */
+static void print_name(const char *name)
+{
+    static int terminal = -1;
+
+    if (terminal < 0)
+        terminal = isatty(1);
+    if (!terminal) {
+        (void)fputs(name, stdout);
+        return;
+    }
+    while (*name != '\0') {
+        unsigned char c = (unsigned char)*name;
+        size_t length = c < 0x80 ? 1 : c < 0xc2 ? 0 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf5 ? 4 : 0;
+        size_t i = 1;
+
+        while (i < length && ((unsigned char)name[i] & 0xc0) == 0x80)
+            i++;
+        if (i < length || length == 0 || c < 0x20 || c == 0x7f) {
+            (void)fputc('?', stdout);
+            name++;
+        } else if (c == 0xc2 && (unsigned char)name[1] < 0xa0) {
+            (void)fputc('?', stdout);
+            name += 2;
+        } else {
+            (void)fwrite(name, 1, length, stdout);
+            name += length;
+        }
+    }
+}
+
 static int print_long(const char *path, const char *name)
 {
     struct stat st;
@@ -136,11 +168,14 @@ static int print_long(const char *path, const char *name)
     if (localtime_r(&st.st_mtime, &tm) == NULL ||
         strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm) == 0)
         (void)snprintf(when, sizeof when, "?");
-    (void)fprintf(out, "%s %3lu %5u %5u %10lld %s %s", mode,
+    (void)fprintf(out, "%s %3lu %5u %5u %10lld %s ", mode,
                   (unsigned long)st.st_nlink, (unsigned int)st.st_uid,
-                  (unsigned int)st.st_gid, (long long)st.st_size, when, name);
-    if (target_length >= 0)
-        (void)fprintf(out, " -> %s", target);
+                  (unsigned int)st.st_gid, (long long)st.st_size, when);
+    print_name(name);
+    if (target_length >= 0) {
+        (void)fputs(" -> ", out);
+        print_name(target);
+    }
     (void)fputc('\n', out);
     return 0;
 }
@@ -156,8 +191,10 @@ static int list_directory(const char *path, int all, int long_format,
         box_perror(path);
         return 1;
     }
-    if (show_header)
-        (void)fprintf(stdout, "%s:\n", path);
+    if (show_header) {
+        print_name(path);
+        (void)puts(":");
+    }
     for (size_t i = 0; i < count; i++) {
         char *child = box_path_join(path, names[i]);
 
@@ -170,7 +207,8 @@ static int list_directory(const char *path, int all, int long_format,
             if (print_long(child, names[i]) != 0)
                 result = 1;
         } else {
-            (void)puts(names[i]);
+            print_name(names[i]);
+            (void)fputc('\n', stdout);
         }
         free(child);
     }
@@ -221,7 +259,8 @@ int cmd_ls(int argc, char **argv)
         struct stat st;
         const char *path = argv[i];
 
-        if (lstat(path, &st) != 0) {
+        /* POSIX: a link to a directory shows what is in it, but not with -l or -d. */
+        if ((long_format || directory_only || stat(path, &st) != 0) && lstat(path, &st) != 0) {
             box_perror(path);
             result = 1;
             continue;
@@ -235,7 +274,8 @@ int cmd_ls(int argc, char **argv)
             if (print_long(path, path) != 0)
                 result = 1;
         } else {
-            (void)puts(path);
+            print_name(path);
+            (void)fputc('\n', stdout);
         }
     }
     return result;

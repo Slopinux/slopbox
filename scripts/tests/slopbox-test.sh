@@ -474,6 +474,15 @@ check_contains "ls -a" ".hidden" "$BOX" ls -a ls-dir
 check_contains "ls -l" "b" "$BOX" ls -l ls-dir
 ln -s missing-target ls-dangling
 check_contains "ls -l dangling symlink" "ls-dangling -> missing-target" "$BOX" ls -l ls-dangling
+# A link to a directory, and names with control characters (issue #15).
+ln -s ls-dir ls-link
+check_output "ls of a link to a directory" "a
+b" "$BOX" ls ls-link
+check_output "ls -d of a link to a directory" "ls-link" "$BOX" ls -d ls-link
+check_contains "ls -l of a link to a directory" "ls-link -> ls-dir" "$BOX" ls -l ls-link
+check_output "ls of a dangling link" "ls-dangling" "$BOX" ls ls-dangling
+check_status "ls hides control characters only on a terminal" 0 \
+    "$PYTHON" "$root/scripts/tests/slopbox-ls-pty-test.py" "$BOX"
 # The set-user-ID, set-group-ID and sticky bits (issue #13).
 printf x >ls-mode
 for case in 0755:rwxr-xr-x 4755:rwsr-xr-x 4644:rwSr--r-- 2755:rwxr-sr-x 2745:rwxr-Sr-x \
