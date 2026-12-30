@@ -19,6 +19,7 @@ index of those numbers are in
   created concurrently, including a dangling symlink, blocks publication.
   Creating a new file requires filesystem support for anonymous files and
   permission to link the open inode; otherwise fail without publishing it.
+  (slopbox-004 changes this for filesystems without anonymous files.)
   Existing files retain their inode and can be partially overwritten on error.
   Reject non-regular destinations, clear set-ID bits before
   transferring data, and preserve `-p` permissions with mode 01777 (ownership
@@ -30,6 +31,7 @@ index of those numbers are in
   unlinks the link itself and never descends into its target. Ancestors named
   by the caller are resolved by the kernel before the first open (path name
   semantics), but no descendant lookup or removal uses the mutable pathname.
+  (slopbox-007 keeps these rules for deep trees too.)
 - **Tests:** host `slopbox-test` covers live and dangling destination symlinks,
   set-ID clearing with `cp -p`, trailing-slash directory symlinks and nested
   symlinks; run in regular and UBSan builds.
@@ -203,7 +205,7 @@ index of those numbers are in
   while it is written. A source without write permission, such as 0444, can be
   copied: the mode does not limit the descriptor that creates the file.
 - **What stays the same:** an existing destination keeps its own mode and loses its
-  set-ID bits. `cp -p` is unchanged. Without `-p`, a new file never gets set-ID bits
+  set-ID bits. `cp -p` is unchanged (since 2026-12-30 it keeps the times too, as POSIX says). Without `-p`, a new file never gets set-ID bits
   or the sticky bit.
 
 ## slopbox-002 — `mv` moves files to another filesystem
@@ -230,3 +232,69 @@ index of those numbers are in
   kept, and holes in a file are written out. A `mv` that is killed can leave its `.mv-PID-N` file. If the source cannot be
   removed, both files stay and `mv` fails.
 - **`EXDEV`** is defined in `slopbox/fs.c` while the library of the pinned SDK does not name it.
+
+## slopbox-003 — `ln -f` replaces a file without removing it first
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#7).
+
+- **Problem:** `ln -f` removed LINK and then tried to make the link. If that failed, the file was lost.
+- **Choice:** the link is made in the same directory under a temporary name, `.ln-PID-N`, and then replaces LINK with
+  `rename`. So LINK always exists, and stays what it was after an error. This is the code that `mv` has for its
+  unfinished copy (slopbox-002).
+- **LINK is TARGET itself:** an error, as POSIX says, and nothing changes. With `-s`, TARGET is looked up from the
+  directory of LINK and also from the current directory: `ln -sf b dir/b` would make a link to itself, and with
+  `ln -sf dir/b dir/b` people mean the file that they see. Two different names of one file are no error for `ln -f`.
+- **Limit:** a killed `ln` can leave its `.ln-PID-N` link.
+
+## slopbox-004 — `cp` makes new files on FAT too
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#8). It changes D-224.
+
+- **Problem:** FAT has no files without a name, so `cp` could not make a new file on a USB stick or the EFI
+  partition. D-224 accepted that.
+- **Choice:** only where the filesystem refuses `O_TMPFILE`, `cp` writes to a file with a name of its own in the same
+  directory, `.cp-PID-N`, and renames it when it is complete. This is the code of `mv` (slopbox-002). After an error
+  it removes that file, so the final name never has half a file.
+- **Limits, only there:** a killed `cp` can leave its `.cp-PID-N` file. `cp` looks for the final name just before the
+  rename; a file that another program makes in the moment between the two is replaced.
+
+## slopbox-005 — `date -s` sets the system's clock and the hardware clock
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#12).
+
+- **Problem:** nothing could set the clock. With a wrong hardware clock, SPAM refuses its repositories as expired.
+- **Choice:** `date -s "YYYY-MM-DD HH:MM:SS"`, only in this form, in local time or with `-u` in UTC. A time that does
+  not exist, such as 30 February, is refused. `date` sets the system's clock (`clock_settime`), then the hardware
+  clock (`/dev/rtc0`, always in UTC), and prints the new time. Only `root` may do it, and the kernel checks that.
+- **Without a hardware clock** there is a message and status 0. If there is one that cannot be set, the status is 1.
+  The system has the new time in both cases.
+- **`clock_settime`** is not in the library yet, so `slopbox/system.c` calls its general entry to the kernel,
+  `slop_syscall6`, which no public header names. When the library has the function, use that.
+
+## slopbox-006 — Files that are larger than the memory
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#9).
+
+- **Problem:** `tail`, `grep`, `sort`, `uniq`, `cut` and `xxd -r` read the whole input into memory. With a large file
+  the kernel ended them, and in a pipe one saw only that nothing came out.
+- **Choice:** `tail` reads a file from its end, and from a pipe it keeps only what can belong to the last lines. It
+  begins at the present position of standard input, as before. `grep`, `uniq`, `cut` and `xxd -r` keep one line, `uniq`
+  two. `sort` needs everything, but no longer keeps a second copy of each line.
+- **When the memory is too small** for a line, or for the input of `sort`, there is a message and an error status. For
+  that, a command that needs more than 16 MiB limits itself (`RLIMIT_DATA`) to three quarters of the memory that
+  `/proc/meminfo` calls available. The kernel would otherwise promise more than it has and then end some process.
+- **Changed:** after an error in the middle of the input, `grep`, `uniq` and `cut` have already printed what came before.
+
+## slopbox-007 — `rm -r` and `find` in trees of any depth
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#10). It changes the `rm -r` part of D-224.
+
+- **Problem:** both kept one descriptor open for each level, so about 1,000 levels were too many. `rm -r` stopped at
+  the first error and named only the last part of the path.
+- **Choice:** both use `slopbox/walk.c`. It reads the names in a directory, and keeps the last 32 levels open. A level
+  above those is opened again through `..` of its child. Nothing is recursive, so the depth is limited only by the memory.
+- **It cannot be led out of the tree.** Names are looked up only in the open directory, never through a symbolic link,
+  and an opened directory must be the one that was looked at (device and inode), as before. This holds for `..` too: if
+  somebody moved the child elsewhere meanwhile, the inode is another one, and the command stops there with an error.
+- **`rm -r` goes on after an error**, prints whole paths and ends with status 1. A directory in which something stayed
+  is not tried, so there is one message for each real problem.

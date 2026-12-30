@@ -14,6 +14,7 @@ int cmd_base64(int argc, char **argv);
 int cmd_cat(int argc, char **argv);
 int cmd_chmod(int argc, char **argv);
 int cmd_chown(int argc, char **argv);
+int cmd_clear(int argc, char **argv);
 int cmd_cp(int argc, char **argv);
 int cmd_cut(int argc, char **argv);
 int cmd_date(int argc, char **argv);
@@ -44,6 +45,7 @@ int cmd_sleep(int argc, char **argv);
 int cmd_sort(int argc, char **argv);
 int cmd_stat(int argc, char **argv);
 int cmd_strings(int argc, char **argv);
+int cmd_sync(int argc, char **argv);
 int cmd_tail(int argc, char **argv);
 int cmd_tee(int argc, char **argv);
 int cmd_touch(int argc, char **argv);
@@ -77,9 +79,10 @@ static const struct command commands[] = {
     { "cat",      cmd_cat,      "FILE...", HELP_DEFAULT },
     { "chmod",    cmd_chmod,    "MODE FILE...", HELP_DEFAULT },
     { "chown",    cmd_chown,    "OWNER[:GROUP] FILE...", HELP_DEFAULT },
+    { "clear",    cmd_clear,    "", HELP_DEFAULT },
     { "cp",       cmd_cp,       "[-p] SOURCE DEST", HELP_DEFAULT },
     { "cut",      cmd_cut,      "[-s] [-d DELIM] (-b LIST | -c LIST | -f LIST) [FILE...]", HELP_DEFAULT },
-    { "date",     cmd_date,     "[-u] [+FORMAT]", HELP_DEFAULT },
+    { "date",     cmd_date,     "[-u] [-s \"YYYY-MM-DD HH:MM:SS\"] [+FORMAT]", HELP_DEFAULT },
     { "df",       cmd_df,       "[-h] [PATH...]", HELP_LONG }, /* -h: human-readable */
     { "dmesg",    cmd_dmesg,    "[-c]", HELP_DEFAULT },
     { "echo",     cmd_echo,     "[-n] [-e] [STRING...]", HELP_NONE }, /* args are text */
@@ -107,6 +110,7 @@ static const struct command commands[] = {
     { "sort",     cmd_sort,     "[-n] [-r] [-u] [FILE...]", HELP_DEFAULT },
     { "stat",     cmd_stat,     "PATH...", HELP_DEFAULT },
     { "strings",  cmd_strings,  "[-n LENGTH] [-t FORMAT] [FILE...]", HELP_DEFAULT },
+    { "sync",     cmd_sync,     "[FILE...]", HELP_DEFAULT },
     { "tail",     cmd_tail,     "[-n COUNT] [FILE...]", HELP_DEFAULT },
     { "tee",      cmd_tee,      "[-a] [FILE...]", HELP_DEFAULT },
     { "touch",    cmd_touch,    "[-a] [-c] [-m] FILE...", HELP_DEFAULT },

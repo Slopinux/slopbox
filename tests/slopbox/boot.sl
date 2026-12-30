@@ -41,6 +41,10 @@ contains stat "$(stat a/moved)" 1000
 rm -r a
 [ ! -e a ] || fail "rm -r left a directory"
 
+# The SDK's image has no link for this yet.
+slopbox sync || fail "sync gives a status that is not 0"
+slopbox sync numbers /tmp/work || fail "sync of a file gives a status that is not 0"
+
 umask 022
 printf 'secret\n' >private
 chmod 600 private
@@ -188,8 +192,15 @@ mv plain/dropped away/drop/dropped >>said 2>&1
 echo "dropped $?" >>said
 mv /etc/passwd away/passwd >>said 2>&1
 echo "passwd $?" >>said
+date -s "2030-01-01 00:00:00" >>said 2>&1
+echo "date $?" >>said
+touch /tmp/work/writable >>said 2>&1
+echo "touch $?" >>said
 echo end >>said
 PLAIN
+cp -p /etc/slop/services/available/test.conf writable
+chmod 666 writable
+old=$(ls -l writable)
 : >said
 chown 1000:1000 said
 cat >/etc/slop/services/available/plain.conf <<'CONF'
@@ -219,14 +230,61 @@ contains "mv into a directory without read permission" "$said" "dropped 0"
 [ "$(cat away/drop/dropped)" = dropped ] || fail "mv lost a file"
 contains "mv of a file that stays" "$said" "/etc/passwd: Permission denied"
 contains "mv of a file that stays" "$said" "passwd 1"
+contains "date -s as an ordinary user" "$said" "cannot set the clock: Operation not permitted"
+contains "date -s as an ordinary user" "$said" "date 1"
+contains "touch of a file of root that everybody may write" "$said" "touch 0"
+[ "$(ls -l writable)" != "$old" ] || fail "touch did not change the time"
 contains "the accounts after the refused mv" "$(cat /etc/passwd)" "root:"
 umount /tmp/work/away
+
+# Something is mounted in the middle of a tree: only that stays (issue #10).
+mkdir -p tree/a tree/b/mounted tree/c/d
+touch tree/a/1 tree/b/2 tree/c/d/3 tree/4
+mount -t tmpfs tmpfs /tmp/work/tree/b/mounted
+status=0
+said=$(rm -rf tree 2>&1) || status=$?
+[ "$status $said" = "1 rm: tree/b/mounted: Device or resource busy" ] || fail "rm -r: $status $said"
+[ "$(find tree)" = "$(printf 'tree\ntree/b\ntree/b/mounted')" ] || fail "rm -r left $(find tree)"
+umount /tmp/work/tree/b/mounted
+rm -r tree
+[ ! -e tree ] || fail "rm -r left the tree"
 
 contains ps "$(ps)" sloplogd
 kill -0 $$ || fail "kill -0 does not find this shell"
 sleep 1000 &
 kill -TERM $!
 wait $! && fail "a killed sleep ended with status 0"
+
+# Without a limit of their own the kernel would end these, or something else, for the memory.
+for command in grep sort tail; do
+    status=0
+    case "$command" in
+        grep) said=$(grep x /dev/zero 2>&1) || status=$? ;;
+        *) said=$(slopbox "$command" /dev/zero 2>&1) || status=$? ;;
+    esac
+    [ "$status" -ne 0 ] || fail "$command of an endless line has status 0"
+    contains "$command of an endless line" "$said" "too large for the memory"
+done
+# Many empty lines: a small input, but sort needs 32 bytes for each of them, here 128 MiB. Less than that is
+# free, but it is not more than the whole memory: the kernel promises it and ends sort later.
+echo >lines
+i=0
+while [ "$i" -lt 22 ]; do
+    cat lines lines >twice
+    mv twice lines
+    i=$((i + 1))
+    [ "$i" -ne 18 ] || cp lines fewer
+done
+available() {
+    grep MemAvailable: /proc/meminfo | { read -r name kib unit; echo "$kib"; }
+}
+while [ "$(available)" -gt 120000 ]; do cat lines >>filler; done
+status=0
+said=$(slopbox sort lines 2>&1 >/dev/null) || status=$?
+[ "$status" -eq 1 ] || fail "sort of many empty lines has status $status"
+contains "sort of many empty lines" "$said" "the input is too large for the memory"
+[ "$(slopbox sort fewer | wc -l)" -eq 262144 ] || fail "sort of 262144 empty lines"
+rm -f lines fewer filler
 
 mkdir mnt
 for options in exec,relatime,mode=755 strictatime,mode=755; do
@@ -246,6 +304,32 @@ for options in exec,relatime,mode=755 strictatime,mode=755; do
 done
 rmdir mnt
 
+# clear, after what a binary file can do to the console: line-drawing letters in both sets, insert
+# mode, a scroll region at the bottom, a new origin, no wrapping and an unfinished string.
+exec 5>/dev/tty1
+printf 'rubbish\n\033)0\033(0\016\033%%@\033[4h\033[20;24r\033[?6h\033[?7lrubbish\033]0;abc' >&5
+slopbox clear >&5
+printf 'lqk' >&5
+[ "$(head -n 1 /dev/vcs1 | cut -b 1-10)" = "lqk       " ] ||
+    fail "the console after clear: $(head -n 1 /dev/vcs1 | xxd | head -n 4)"
+[ "$(grep -c rubbish /dev/vcs1)" = 0 ] || fail "clear left something on the screen"
+exec 5>&-
+
+# mount says what is wrong (issue #15).
+mount_fails() { # TEXT ARGUMENT...
+    expected=$1
+    shift
+    status=0
+    said=$(mount "$@" 2>&1) || status=$?
+    [ "$status" -eq 1 ] || fail "mount $*: status $status, not 1"
+    [ "$said" = "mount: $expected" ] || fail "mount $* says: $said"
+}
+mount_fails "/dev/nope: No such file or directory" -t ext4 /dev/nope /tmp
+mount_fails "/dev/nope: No such file or directory" /dev/nope /tmp
+mount_fails "/nowhere: No such file or directory" -t ext4 /dev/nope /nowhere
+mount_fails "/dev/null: name the type of the filesystem with -t, such as ext4 or vfat" /dev/null /tmp
+mount_fails "/tmp/work: Invalid argument" -o remount none /tmp/work
+
 log=$(dmesg)
 contains dmesg "$log" "Linux version"
 case "$log" in *"<6>"*) fail "dmesg prints priorities" ;; esac
@@ -253,3 +337,27 @@ case "$log" in *"<6>"*) fail "dmesg prints priorities" ;; esac
 status=0
 insmod numbers || status=$?
 [ "$status" -eq 1 ] || fail "insmod of a file that is no module gives status $status, not 1"
+
+# Last, because it changes the time of the whole system: date sets both clocks.
+hardware() { cat /sys/class/rtc/rtc0/date /sys/class/rtc/rtc0/time; }
+said=$(date -u -s "2031-05-06 07:08:09") || fail "date -s gives a status that is not 0"
+contains "date -s" "$said" "2031-05-06 07:08:"
+contains "date after date -s" "$(date -u)" "2031-05-06 07:08:"
+contains "the hardware clock" "$(hardware)" "2031-05-06"
+contains "the hardware clock" "$(hardware)" "07:08:"
+export TZ=CET-1CEST,M3.5.0,M10.5.0/3
+date -s "2032-07-01 01:30:00" >said
+contains "the local time" "$(cat said)" "2032-07-01 01:30:0"
+unset TZ
+contains "the hardware clock" "$(hardware)" "2032-06-30"
+contains "the hardware clock" "$(hardware)" "23:30:"
+mv /dev/rtc0 /dev/not-rtc0
+said=$(date -u -s "2033-01-02 03:04:05" 2>&1) || fail "date -s needs a hardware clock"
+contains "date -s without a hardware clock" "$said" "there is no hardware clock"
+contains "date -s without a hardware clock" "$said" "2033-01-02 03:04:"
+printf 'x' >/dev/rtc0
+status=0
+said=$(date -u -s "2034-01-02 03:04:05" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "date -s with a broken hardware clock gives status $status"
+contains "date -s with a broken hardware clock" "$said" "the hardware clock cannot be set"
+mv /dev/not-rtc0 /dev/rtc0

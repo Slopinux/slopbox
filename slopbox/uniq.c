@@ -36,11 +36,11 @@ int cmd_uniq(int argc, char **argv)
     const char *path = NULL;
     FILE *in;
     int close_it;
-    char *data = NULL;
-    size_t length = 0;
-    size_t position = 0;
-    const char *previous = NULL;
+    struct box_lines lines = { 0 };
+    char *previous = NULL; /* the line of the group */
     size_t previous_length = 0;
+    size_t previous_capacity = 0;
+    int got;
     unsigned long long count = 0;
     int have_group = 0;
     int result = 0;
@@ -80,46 +80,44 @@ int cmd_uniq(int argc, char **argv)
         close_it = 0;
         path = NULL;
     }
-    if (box_read_all(in, &data, &length) != 0) {
-        box_perror(path == NULL ? "standard input" : path);
-        if (close_it)
-            (void)fclose(in);
-        return 1;
+    lines.fd = fileno(in);
+    while ((got = box_next_line(&lines)) > 0) {
+        if (have_group && lines.length == previous_length &&
+            memcmp(previous, lines.line, previous_length) == 0) {
+            count++;
+            continue;
+        }
+        if (have_group && emit_group(&options, previous, previous_length, count) != 0) {
+            box_write_error();
+            result = 1;
+            break;
+        }
+        while (previous_capacity < lines.length || previous == NULL) {
+            if (box_grow(&previous, &previous_capacity) != 0) {
+                got = -1;
+                break;
+            }
+        }
+        if (got < 0)
+            break;
+        memcpy(previous, lines.line, lines.length);
+        previous_length = lines.length;
+        count = 1;
+        have_group = 1;
     }
+    if (got < 0) {
+        box_input_error(path == NULL ? "standard input" : path, "a line");
+        result = 1;
+    } else if (result == 0 && have_group &&
+               emit_group(&options, previous, previous_length, count) != 0) {
+        box_write_error();
+        result = 1;
+    }
+    free(previous);
+    free(lines.data);
     if (close_it && fclose(in) != 0) {
         box_perror(path);
         result = 1;
     }
-    while (position < length) {
-        size_t end = position;
-
-        while (end < length && data[end] != '\n')
-            end++;
-        if (have_group && end - position == previous_length &&
-            memcmp(previous, data + position, previous_length) == 0) {
-            count++;
-        } else {
-            if (have_group &&
-                emit_group(&options, previous, previous_length, count) != 0) {
-                box_write_error();
-                result = 1;
-                free(data);
-                return 1;
-            }
-            previous = data + position;
-            previous_length = end - position;
-            count = 1;
-            have_group = 1;
-        }
-        if (end == length)
-            break;
-        position = end + 1;
-    }
-    if (have_group &&
-        emit_group(&options, previous, previous_length, count) != 0) {
-        box_write_error();
-        result = 1;
-    }
-    free(data);
     return result;
 }

@@ -110,6 +110,38 @@ static void free_names(char **names, size_t count)
     free(names);
 }
 
+/* Prints a name. On a terminal each control character, also those of two bytes in UTF-8, and
+ * each byte that is no UTF-8 is a '?', so that a name cannot change the terminal. */
+static void print_name(const char *name)
+{
+    static int terminal = -1;
+
+    if (terminal < 0)
+        terminal = isatty(1);
+    if (!terminal) {
+        (void)fputs(name, stdout);
+        return;
+    }
+    while (*name != '\0') {
+        unsigned char c = (unsigned char)*name;
+        size_t length = c < 0x80 ? 1 : c < 0xc2 ? 0 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf5 ? 4 : 0;
+        size_t i = 1;
+
+        while (i < length && ((unsigned char)name[i] & 0xc0) == 0x80)
+            i++;
+        if (i < length || length == 0 || c < 0x20 || c == 0x7f) {
+            (void)fputc('?', stdout);
+            name++;
+        } else if (c == 0xc2 && (unsigned char)name[1] < 0xa0) {
+            (void)fputc('?', stdout);
+            name += 2;
+        } else {
+            (void)fwrite(name, 1, length, stdout);
+            name += length;
+        }
+    }
+}
+
 static int print_long(const char *path, const char *name)
 {
     struct stat st;
@@ -136,11 +168,14 @@ static int print_long(const char *path, const char *name)
     if (localtime_r(&st.st_mtime, &tm) == NULL ||
         strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm) == 0)
         (void)snprintf(when, sizeof when, "?");
-    (void)fprintf(out, "%s %3lu %5u %5u %10lld %s %s", mode,
+    (void)fprintf(out, "%s %3lu %5u %5u %10lld %s ", mode,
                   (unsigned long)st.st_nlink, (unsigned int)st.st_uid,
-                  (unsigned int)st.st_gid, (long long)st.st_size, when, name);
-    if (target_length >= 0)
-        (void)fprintf(out, " -> %s", target);
+                  (unsigned int)st.st_gid, (long long)st.st_size, when);
+    print_name(name);
+    if (target_length >= 0) {
+        (void)fputs(" -> ", out);
+        print_name(target);
+    }
     (void)fputc('\n', out);
     return 0;
 }
@@ -156,8 +191,10 @@ static int list_directory(const char *path, int all, int long_format,
         box_perror(path);
         return 1;
     }
-    if (show_header)
-        (void)fprintf(stdout, "%s:\n", path);
+    if (show_header) {
+        print_name(path);
+        (void)puts(":");
+    }
     for (size_t i = 0; i < count; i++) {
         char *child = box_path_join(path, names[i]);
 
@@ -170,7 +207,8 @@ static int list_directory(const char *path, int all, int long_format,
             if (print_long(child, names[i]) != 0)
                 result = 1;
         } else {
-            (void)puts(names[i]);
+            print_name(names[i]);
+            (void)fputc('\n', stdout);
         }
         free(child);
     }
@@ -221,7 +259,8 @@ int cmd_ls(int argc, char **argv)
         struct stat st;
         const char *path = argv[i];
 
-        if (lstat(path, &st) != 0) {
+        /* POSIX: a link to a directory shows what is in it, but not with -l or -d. */
+        if ((long_format || directory_only || stat(path, &st) != 0) && lstat(path, &st) != 0) {
             box_perror(path);
             result = 1;
             continue;
@@ -235,7 +274,8 @@ int cmd_ls(int argc, char **argv)
             if (print_long(path, path) != 0)
                 result = 1;
         } else {
-            (void)puts(path);
+            print_name(path);
+            (void)fputc('\n', stdout);
         }
     }
     return result;
@@ -344,6 +384,65 @@ int cmd_rmdir(int argc, char **argv)
     return result;
 }
 
+static int remove_entry(struct box_walk *walk, int parent, const char *name, const char *path,
+                        int flags)
+{
+    if (unlinkat(parent, name, flags) != 0 && !(walk->ignore_missing && errno == ENOENT)) {
+        box_perror(path);
+        return -1;
+    }
+    return 0;
+}
+
+static int remove_file(struct box_walk *walk, int parent, const char *name, const char *path,
+                       const struct stat *st)
+{
+    if (S_ISDIR(st->st_mode))
+        return 0;
+    /* Only an operand can end with a slash. */
+    if (path[strlen(path) - 1] == '/') {
+        box_error("%s: not a directory", path);
+        return -1;
+    }
+    return remove_entry(walk, parent, name, path, 0);
+}
+
+static int remove_directory(struct box_walk *walk, int parent, const char *name, const char *path)
+{
+    return remove_entry(walk, parent, name, path, AT_REMOVEDIR);
+}
+
+static int remove_tree(const char *path, int force)
+{
+    struct box_walk walk = { remove_file, remove_directory, force, NULL };
+    size_t length = strlen(path);
+    char *copy = strdup(path);
+    const char *name;
+    int parent;
+    int result;
+
+    if (copy == NULL) {
+        box_perror(path);
+        return -1;
+    }
+    /* Without the slashes at its end a symbolic link stays one. */
+    while (length > 1 && copy[length - 1] == '/')
+        copy[--length] = '\0';
+    parent = box_open_parent(AT_FDCWD, copy, &name);
+    if (parent < 0) {
+        int missing = force && errno == ENOENT;
+
+        if (!missing)
+            box_perror(path);
+        free(copy);
+        return missing ? 0 : -1;
+    }
+    result = box_walk_tree(&walk, parent, name, path);
+    (void)close(parent);
+    free(copy);
+    return result;
+}
+
 int cmd_rm(int argc, char **argv)
 {
     int force = 0;
@@ -374,7 +473,7 @@ int cmd_rm(int argc, char **argv)
             continue;
         }
         if (recursive) {
-            if (box_remove_tree(argv[i], force) != 0)
+            if (remove_tree(argv[i], force) != 0)
                 result = 1;
         } else {
             struct stat st;
@@ -476,6 +575,58 @@ int cmd_cp(int argc, char **argv)
     return result == 0 ? 0 : 1;
 }
 
+/* Whether PATH, seen from the directory BASE, is the entry LEAF of the directory PARENT. */
+static int is_entry(int base, const char *path, const struct stat *parent, const char *leaf)
+{
+    const char *name;
+    struct stat st;
+    int fd;
+    int result;
+
+    fd = box_open_parent(base, path, &name);
+    if (fd < 0)
+        return 0;
+    result = fstat(fd, &st) == 0 && st.st_dev == parent->st_dev &&
+             st.st_ino == parent->st_ino && strcmp(name, leaf) == 0;
+    (void)close(fd);
+    return result;
+}
+
+/* rename() does nothing if both names lead to one file. Then this removes the name SOURCE, or
+ * refuses if there is only one name. Returns 1 if it is no such case. */
+static int move_same_file(const char *source, const char *destination)
+{
+    struct stat src, dst, directory;
+    const char *leaf;
+    int parent;
+    int same;
+
+    if (lstat(source, &src) != 0 || lstat(destination, &dst) != 0 || S_ISDIR(src.st_mode) ||
+        src.st_dev != dst.st_dev || src.st_ino != dst.st_ino)
+        return 1;
+    parent = box_open_parent(AT_FDCWD, destination, &leaf);
+    if (parent < 0 || fstat(parent, &directory) != 0) {
+        box_perror(destination);
+        if (parent >= 0)
+            (void)close(parent);
+        return -1;
+    }
+    same = is_entry(AT_FDCWD, source, &directory, leaf);
+    (void)close(parent);
+    if (same) {
+        box_error("%s and %s are the same file", source, destination);
+        return -1;
+    }
+    /* FAT finds a file in capital and small letters: that is still its only name. */
+    if (src.st_nlink < 2)
+        return 1;
+    if (unlink(source) != 0) {
+        box_perror(source);
+        return -1;
+    }
+    return 0;
+}
+
 int cmd_mv(int argc, char **argv)
 {
     struct stat st;
@@ -502,17 +653,64 @@ int cmd_mv(int argc, char **argv)
             return 1;
         }
     }
-    result = rename(argv[1], target == NULL ? argv[2] : target);
-    if (result != 0 && errno == EXDEV)
-        result = box_move_file(argv[1], target == NULL ? argv[2] : target);
-    else if (result != 0)
-        box_perror(argv[1]);
+    result = move_same_file(argv[1], target == NULL ? argv[2] : target);
+    if (result > 0) {
+        result = rename(argv[1], target == NULL ? argv[2] : target);
+        if (result != 0 && errno == EXDEV)
+            result = box_move_file(argv[1], target == NULL ? argv[2] : target);
+        else if (result != 0)
+            box_perror(argv[1]);
+    }
     free(target);
     return result == 0 ? 0 : 1;
 }
 
+/* Puts a link to TARGET in the place of the existing LINK. It is made under a temporary name,
+ * so LINK is always there, and stays what it was if anything fails. */
+static int replace_with_link(const char *target, const char *link, int symbolic)
+{
+    char temporary[BOX_TEMPORARY_SIZE];
+    const char *leaf;
+    struct stat directory;
+    int parent;
+    int result = -1;
+
+    parent = box_open_parent(AT_FDCWD, link, &leaf);
+    if (parent < 0 || fstat(parent, &directory) != 0) {
+        box_perror(link);
+        goto done;
+    }
+    /* A symbolic link starts at its own directory, but people name what they see from here. */
+    if (is_entry(AT_FDCWD, target, &directory, leaf) ||
+        (symbolic && is_entry(parent, target, &directory, leaf))) {
+        box_error("%s and %s are the same file", target, link);
+        goto done;
+    }
+    if (box_make_temporary(parent, leaf, symbolic ? BOX_SYMLINK : BOX_HARDLINK, target, 0,
+                           temporary) < 0) {
+        box_perror(link);
+        goto done;
+    }
+    result = renameat(parent, temporary, parent, leaf);
+    if (result != 0)
+        box_perror(link);
+    /* rename() does nothing if LINK was a name of the same file already. */
+    if (unlinkat(parent, temporary, 0) != 0 && errno != ENOENT) {
+        box_error("%s: cannot remove the temporary link %s", link, temporary);
+        result = -1;
+    }
+done:
+    if (parent >= 0)
+        (void)close(parent);
+    return result;
+}
+
 int cmd_ln(int argc, char **argv)
 {
+    const char *target;
+    const char *link_name;
+    struct stat st;
+    int error;
     int symbolic = 0;
     int force = 0;
     int first = 1;
@@ -530,20 +728,20 @@ int cmd_ln(int argc, char **argv)
     }
     if (argc - first != 2)
         return box_usage("[-s] [-f] TARGET LINK");
-    if (force && unlink(argv[first + 1]) != 0 && errno != ENOENT) {
-        box_perror(argv[first + 1]);
+    target = argv[first];
+    link_name = argv[first + 1];
+    if ((symbolic ? symlink(target, link_name) : link(target, link_name)) == 0)
+        return 0;
+    if (force && errno == EEXIST)
+        return replace_with_link(target, link_name, symbolic) == 0 ? 0 : 1;
+    error = errno;
+    if (!symbolic && lstat(target, &st) != 0) {
+        box_perror(target);
         return 1;
     }
-    if (symbolic) {
-        if (symlink(argv[first], argv[first + 1]) != 0) {
-            box_perror(argv[first + 1]);
-            return 1;
-        }
-    } else if (link(argv[first], argv[first + 1]) != 0) {
-        box_perror(argv[first + 1]);
-        return 1;
-    }
-    return 0;
+    errno = error;
+    box_perror(link_name);
+    return 1;
 }
 
 int cmd_readlink(int argc, char **argv)
@@ -651,7 +849,6 @@ int cmd_touch(int argc, char **argv)
     for (int i = first; i < argc; i++) {
         struct stat st;
         struct timespec times[2];
-        struct timespec now;
 
         if (stat(argv[i], &st) != 0) {
             int fd;
@@ -675,19 +872,12 @@ int cmd_touch(int argc, char **argv)
                 continue;
             }
         }
-        if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
-            box_perror("clock_gettime");
-            result = 1;
-            continue;
-        }
+        /* Everybody who may write to the file may set both times to the kernel's present one,
+         * but to no other (utimensat(2)). */
         times[0].tv_sec = 0;
-        times[0].tv_nsec = UTIME_OMIT;
+        times[0].tv_nsec = set_atime ? UTIME_NOW : UTIME_OMIT;
         times[1].tv_sec = 0;
-        times[1].tv_nsec = UTIME_OMIT;
-        if (set_atime)
-            times[0] = now;
-        if (set_mtime)
-            times[1] = now;
+        times[1].tv_nsec = set_mtime ? UTIME_NOW : UTIME_OMIT;
         if (utimensat(AT_FDCWD, argv[i], times, 0) != 0) {
             box_perror(argv[i]);
             result = 1;

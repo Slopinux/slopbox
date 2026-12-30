@@ -241,6 +241,62 @@ printf 'x' >rm-guard/sub/file
 check_status "rm accepts ./prefix" 0 "$BOX" rm -rf ./rm-guard
 check_missing "rm ./prefix result" rm-guard
 
+# rm -r goes on after an error and names the whole path (issue #10). root may remove everything.
+if [ "$(id -u)" -ne 0 ]; then
+    mkdir -p rm-on/a/b rm-on/c/d rm-on/e
+    touch rm-on/a/1 rm-on/a/b/kept rm-on/c/d/2 rm-on/e/3 rm-on/4
+    chmod 555 rm-on/a/b
+    "$BOX" rm -rf rm-on 2>rm-on-err
+    check_output "rm -r reports only the real error" "1 rm: rm-on/a/b/kept: Permission denied" \
+        echo "$? $(cat rm-on-err)"
+    check_output "rm -r removes everything else" "rm-on
+rm-on/a
+rm-on/a/b
+rm-on/a/b/kept" find rm-on
+    chmod 755 rm-on/a/b
+fi
+mkdir -p rm-slash/a
+check_status "rm -r of a directory with slashes" 0 "$BOX" rm -r rm-slash//
+check_missing "rm -r of a directory with slashes result" rm-slash
+# Deeper than the longest path that the kernel takes, and than the descriptors that are allowed.
+# overlayfs, as in CI's container, takes only a path of 4096 bytes, about 800 levels.
+levels=$("$PYTHON" - <<'PY'
+import errno
+import os
+
+os.mkdir("deep")
+os.chdir("deep")
+levels = 0
+try:
+    while levels < 5000:
+        open("file", "x").close()
+        os.mkdir("directory")
+        os.chdir("directory")
+        levels += 1
+except OSError as error:
+    if error.errno != errno.ENAMETOOLONG:
+        raise
+    # The last level is an empty directory, as in the other case.
+    if os.path.exists("file"):
+        os.unlink("file")
+    if os.path.exists("directory"):
+        os.rmdir("directory")
+print(levels)
+PY
+)
+check_status "a deep tree" 0 test "$levels" -ge 400
+few() {
+    (ulimit -n 50 && exec "$@")
+}
+few "$BOX" find deep >deep-found 2>>"$log"
+check_output "find in a deep tree" "0 $((2 * levels + 1)) $levels" \
+    echo "$? $(wc -l <deep-found) $(grep -c '^deep/.*/file$\|^deep/file$' deep-found)"
+check_output "find gives whole paths" "$((10 * levels + 4))" \
+    awk 'length > longest { longest = length } END { print longest }' deep-found
+check_status "rm -r of a deep tree" 0 few "$BOX" rm -r deep
+check_missing "rm -r of a deep tree result" deep
+check_status "rm -r stays in the tree" 0 "$PYTHON" "$root/scripts/tests/slopbox-rm-race-test.py" "$BOX"
+
 # cp/mv.
 printf 'copy me\n' >cp-source
 check_status "cp" 0 "$BOX" cp cp-source cp-dest
@@ -285,6 +341,19 @@ chmod 6755 cp-special
 check_status "cp -p special source" 0 "$BOX" cp -p cp-special cp-ordinary
 check_status "cp never grants setuid" 1 test -u cp-ordinary
 check_status "cp never grants setgid" 1 test -g cp-ordinary
+# cp -p keeps the times (issue #15), in a new file and in one that is there.
+printf 'times\n' >cp-times
+for copy in cp-times-new cp-times-old; do
+    [ "$copy" = cp-times-new ] || printf 'old\n' >"$copy"
+    touch -a -d '2001-02-03 04:05:06 UTC' cp-times
+    touch -m -d '2002-03-04 05:06:07 UTC' cp-times
+    check_status "cp -p to $copy" 0 "$BOX" cp -p cp-times "$copy"
+    check_output "cp -p keeps the times in $copy" \
+        "$(date -d '2001-02-03 04:05:06 UTC' +%s) $(date -d '2002-03-04 05:06:07 UTC' +%s)" \
+        stat -c '%X %Y' "$copy"
+done
+check_status "cp without -p" 0 "$BOX" cp cp-times cp-times-now
+check_status "cp without -p gives a new time" 0 test cp-times-now -nt cp-expected
 mkdir cp-dir
 check_status "cp into dir" 0 "$BOX" cp cp-source cp-dir
 check_file_equal "cp into dir content" cp-expected cp-dir/cp-source
@@ -327,6 +396,29 @@ check_file_equal "cp into an existing file content" cp-expected cp-mode-kept
 chmod 6711 cp-mode-kept
 check_output "cp clears the set-ID bits of an existing file" 711 \
     cp_mode 022 cp-mode-600 cp-mode-kept
+# FAT has no files without a name (issue #8), so cp writes under a temporary name there.
+refused() { # CALL ERRNO COMMAND...: run it while the kernel refuses CALL
+    "$PYTHON" "$root/scripts/tests/slopbox-syscall-test.py" "$@"
+}
+on_fat() {
+    (umask 022 && refused tmpfile EOPNOTSUPP "$BOX" cp "$@")
+}
+check_status "cp without O_TMPFILE" 0 on_fat cp-source cp-fat
+check_file_equal "cp without O_TMPFILE content" cp-expected cp-fat
+check_status "cp without O_TMPFILE of a program" 0 on_fat cp-mode-755 cp-fat-755
+check_output "cp without O_TMPFILE keeps the mode" 755 stat -c %a cp-fat-755
+check_status "cp -p without O_TMPFILE" 0 on_fat -p cp-mode-444 cp-fat-444
+check_output "cp -p without O_TMPFILE keeps the mode" 444 stat -c %a cp-fat-444
+check_status "cp without O_TMPFILE refuses a dangling link" 1 on_fat cp-source cp-dangling
+check_status "cp without O_TMPFILE keeps the dangling link" 0 test -L cp-dangling
+check_missing "cp without O_TMPFILE does not follow it" cp-absent
+check_status "cp without O_TMPFILE to a name with a slash" 1 on_fat cp-source cp-fat-new/
+too_big() { # no file may get larger than 2 KiB
+    (trap '' XFSZ && ulimit -f 2 && on_fat "$@")
+}
+check_status "cp without O_TMPFILE reports a failed write" 1 too_big cp-large cp-fat-large
+check_missing "cp without O_TMPFILE leaves no half file" cp-fat-large
+check_output "cp leaves no temporary file" "" find . -name '.cp-*'
 check_status "mv" 0 "$BOX" mv cp-dest cp-moved
 check_missing "mv old" cp-dest
 check_exists "mv new" cp-moved
@@ -337,6 +429,17 @@ printf 's\n' >mv-slash-src/x
 check_status "mv directory with trailing slash" 0 "$BOX" mv mv-slash-src/ mv-slash-dest
 check_exists "mv trailing slash result" mv-slash-dest/mv-slash-src/x
 check_missing "mv trailing slash source" mv-slash-src
+# Two names of one file, and one name twice (issue #15).
+printf 'one\n' >mv-one
+ln mv-one mv-two
+check_status "mv to another name of the same file" 0 "$BOX" mv mv-one mv-two
+check_missing "mv to another name of the same file removes the source" mv-one
+check_output "mv to another name of the same file keeps the file" "one" cat mv-two
+check_status "mv of a file to itself" 1 "$BOX" mv mv-two ./mv-two
+ln mv-two mv-one
+check_status "mv of a file with two names to itself" 1 "$BOX" mv mv-two "$PWD/mv-two"
+check_output "mv of a file to itself keeps the file" "one 2" \
+    echo "$(cat mv-two) $(stat -c %h mv-two)"
 check_status "mv missing" 1 "$BOX" mv missing-source nowhere
 
 # ln/readlink.
@@ -347,6 +450,34 @@ check_output "readlink" "link-target" "$BOX" readlink link-sym
 check_status "readlink missing" 1 "$BOX" readlink missing-link
 check_status "ln -f" 0 "$BOX" ln -sf link-target link-sym
 check_output "readlink -f result" "link-target" "$BOX" readlink link-sym
+# ln -f never removes a file that it cannot replace (issue #7).
+mkdir ln-dir
+for case in "-f ln-kept ln-kept" "-f ln-kept ./ln-kept" "-sf ln-kept ln-kept" \
+    "-sf ln-kept ln-dir/../ln-kept" "-sf ln-kept $PWD/ln-kept" "-f ln-missing ln-kept" \
+    "-sf ln-kept ln-dir/ln-kept" "-sf ln-dir/ln-kept ln-dir/ln-kept"; do
+    printf 'precious\n' >ln-kept
+    printf 'precious\n' >ln-dir/ln-kept
+    # shellcheck disable=SC2086
+    check_status "ln $case fails" 1 "$BOX" ln $case
+    check_output "ln $case keeps the file" "precious
+precious" cat ln-kept ln-dir/ln-kept
+    check_status "ln $case leaves the file" 1 test -L "${case##* }"
+done
+if "$BOX" ln -f ln-missing ln-kept 2>&1 | grep -q '^ln: ln-missing: No such file'; then
+    pass
+else
+    fail "ln does not name the missing file"
+fi
+printf 'new\n' >ln-new
+check_status "ln -f replaces a file" 0 "$BOX" ln -f ln-new ln-kept
+check_status "ln -f makes a hard link" 0 test ln-new -ef ln-kept
+check_status "ln -f of two names of one file" 0 "$BOX" ln -f ln-new ln-kept
+check_output "ln -f keeps both names of one file" "2" stat -c %h ln-kept
+check_status "ln -sf replaces a file" 0 "$BOX" ln -sf ln-new ln-kept
+check_output "ln -sf makes a symbolic link" "ln-new" readlink ln-kept
+check_status "ln -f does not replace a directory" 1 "$BOX" ln -sf ln-new ln-dir
+check_status "ln without -f does not replace a file" 1 "$BOX" ln ln-new ln-kept
+check_output "ln leaves no temporary name" "" find . -name '.ln-*'
 
 # ls.
 mkdir ls-dir
@@ -359,6 +490,23 @@ check_contains "ls -a" ".hidden" "$BOX" ls -a ls-dir
 check_contains "ls -l" "b" "$BOX" ls -l ls-dir
 ln -s missing-target ls-dangling
 check_contains "ls -l dangling symlink" "ls-dangling -> missing-target" "$BOX" ls -l ls-dangling
+# A link to a directory, and names with control characters (issue #15).
+ln -s ls-dir ls-link
+check_output "ls of a link to a directory" "a
+b" "$BOX" ls ls-link
+check_output "ls -d of a link to a directory" "ls-link" "$BOX" ls -d ls-link
+check_contains "ls -l of a link to a directory" "ls-link -> ls-dir" "$BOX" ls -l ls-link
+check_output "ls of a dangling link" "ls-dangling" "$BOX" ls ls-dangling
+check_status "ls hides control characters only on a terminal" 0 \
+    "$PYTHON" "$root/scripts/tests/slopbox-ls-pty-test.py" "$BOX"
+# The set-user-ID, set-group-ID and sticky bits (issue #13).
+printf x >ls-mode
+for case in 0755:rwxr-xr-x 4755:rwsr-xr-x 4644:rwSr--r-- 2755:rwxr-sr-x 2745:rwxr-Sr-x \
+    1777:rwxrwxrwt 1776:rwxrwxrwT 7000:--S--S--T 7777:rwsrwsrwt; do
+    chmod "${case%%:*}" ls-mode
+    check_contains "ls -l of mode ${case%%:*}" "-${case#*:} " "$BOX" ls -l ls-mode
+done
+check_contains "stat of mode 7777" "(7777) -rwsrwsrwt" "$BOX" stat ls-mode
 check_output "ls -d" "ls-dir" "$BOX" ls -d ls-dir
 check_status "ls missing" 1 "$BOX" ls missing-dir
 # Regression for issue #26: no entries is not an error.
@@ -386,6 +534,17 @@ elif grep -q 'No such file or directory' ls-missing-err &&
 else
     fail "ls missing: wrong diagnostic"
 fi
+
+# clear (issue #14): boot.sl looks at what it does to a real console.
+escape=$(printf '\033')
+check_contains "clear empties the screen" "$escape[H$escape[2J" "$BOX" clear
+check_output "clear ends in the first column for the kernel too" "0d" \
+    sh -c '"$1" clear | tail -c 1 | "$1" xxd -p' sh "$BOX"
+check_not_contains "clear keeps the lines above the screen" "$escape[3J" "$BOX" clear
+check_not_contains "clear is no full reset" "${escape}c" "$BOX" clear
+check_status "clear takes no operand" 2 "$BOX" clear x
+full_clear=$("$BOX" clear 2>&1 >/dev/full)
+check_output "clear reports a write error" "clear: write error" echo "$full_clear"
 
 # head/tail.
 printf '1\n2\n3\n4\n5\n' >lines
@@ -477,6 +636,15 @@ check_output "uname -s" "Linux" "$BOX" uname -s
 check_contains "uname -a" "Linux" "$BOX" uname -a
 check_contains "env" "SLOPBOX_TEST=yes" env SLOPBOX_TEST=yes "$BOX" env
 check_contains "date" "$(date +%Y)" "$BOX" date +%Y
+# Only times that are refused before anything is set: boot.sl sets the clock, never this suite.
+for wrong in "" now "2026-12-31" "2026-12-31 23:59" "2026-12-31 23:59:00Z" "2026-02-29 00:00:00" \
+    "2026-13-01 00:00:00" "2026-00-01 00:00:00" "2026-04-31 00:00:00" "2026-01-01 24:00:00" \
+    "2026-01-01 00:60:00" "2026-01-01 00:00:61" "26-01-01 00:00:00" "2026-1-01 00:00:000"; do
+    check_status "date refuses to set '$wrong'" 2 "$BOX" date -s "$wrong"
+done
+check_status "date refuses a time that summer time leaves out" 2 \
+    env TZ=CET-1CEST,M3.5.0,M10.5.0/3 "$BOX" date -s "2026-03-29 02:30:00"
+check_status "date -s without a time" 2 "$BOX" date -s
 check_contains "id" "uid=" "$BOX" id
 check_contains "id name" "uid=$uid($user_name)" "$BOX" id
 check_contains "id gid name" "gid=$gid($group_name)" "$BOX" id
@@ -1061,6 +1229,56 @@ b" sh -c "printf 'b\na' | '$BOX' sort"
 check_status "sort missing file" 1 "$BOX" sort no-such-file
 check_status "sort unknown option" 2 "$BOX" sort -x
 
+# Input that is larger than the memory (issue #9): 22 MB, and 4 MiB of memory.
+small() {
+    (ulimit -d 4096 && exec "$@")
+}
+seq 1000001 4000000 | sed 's/$/:x/' >large
+{ cat large; printf 'end\000'; } >large-open
+# same NAME EXPECTED-COMMAND COMMAND: both print the same.
+same() {
+    sh -c "$2" >large-expected
+    if small sh -c "$3" sh "$BOX" >large-out 2>>"$log"; then pass; else fail "$1: status $?"; fi
+    check_file_equal "$1" large-expected large-out
+}
+for lines in 0 1 2 100000; do
+    for file in large large-open lines tail-unterminated; do
+        same "tail -n $lines of $file" "tail -n $lines $file" "\"\$1\" tail -n $lines $file"
+        same "tail -n $lines of $file in a pipe" "tail -n $lines $file" \
+            "cat $file | \"\$1\" tail -n $lines"
+    done
+done
+same "tail from the present position" "echo 4000000:x" \
+    '{ head -n 1 >&2; "$1" tail -n 1; } <large'
+same "tail reads nothing before the present position" ":" \
+    'exec <large; cat >/dev/null; "$1" tail'
+same "tail of a file without a size" "cat /proc/version" '"$1" tail /proc/version'
+same "tail of a file that is shorter than its size" "cat /sys/devices/system/cpu/online" \
+    '"$1" tail /sys/devices/system/cpu/online'
+same "grep of a large file" "grep 99: large" '"$1" grep 99: large'
+same "grep -vc of a large file" "grep -vc 99: large" '"$1" grep -vc 99: large'
+same "uniq of a large file" "cat large" '"$1" uniq large'
+same "cut of a large file" "cut -b 2-4 large" '"$1" cut -b 2-4 large'
+same "cut -f of a large file" "cut -d : -f 1 large" '"$1" cut -d : -f 1 large'
+same "xxd -r of a large file" "head -c 6000000 large" '"$1" head -n 600000 large | "$1" xxd | "$1" xxd -r'
+same "xxd -rp of a large file" "cat large" '"$1" xxd -p large | "$1" xxd -rp'
+head -c 6000000 /dev/zero >large-line
+for command in 'cat large-line | "$1" tail' '"$1" grep x large-line' '"$1" uniq large-line' \
+    '"$1" cut -b 1 large-line' '"$1" xxd -r large-line' '"$1" sort large-line' '"$1" sort large'; do
+    small sh -c "$command" sh "$BOX" >/dev/null 2>large-err
+    status=$?
+    if [ "$status" -ne 0 ] && grep -q 'too large for the memory' large-err; then
+        pass
+    else
+        fail "$command: status $status, $(cat large-err)"
+    fi
+done
+same "tail of one large line" "cat large-line" '"$1" tail large-line'
+check_output "sort adds the last newline of each file" "a
+b
+c" sh -c "printf 'c\nb' >sort-open; '$BOX' sort sort-open sort-b"
+check_output "sort of nothing" "" sh -c "'$BOX' sort /dev/null"
+
 # ps and kill.
 ps_output=$("$BOX" ps 2>>"$log")
 ps_status=$?
@@ -1095,6 +1313,17 @@ check_not_contains "df -h no path not 1K" "1K-blocks" "$BOX" df -h
 check_status "df missing path" 1 "$BOX" df no-such-path
 check_status "df unknown option" 2 "$BOX" df -x
 check_status "df reports a write error" 1 sh -c "'$BOX' df / >/dev/full"
+
+# sync (issue #11). KILL shows the system call; so nothing waits for the disks of this computer.
+printf x >sync-file
+check_status "sync writes everything" 159 refused sync KILL "$BOX" sync
+check_status "sync FILE writes that file" 159 refused fsync KILL "$BOX" sync sync-file
+check_status "sync FILE writes nothing else" 0 refused sync KILL "$BOX" sync sync-file .
+check_status "sync reports a failed write" 1 refused fsync EIO "$BOX" sync sync-file
+chmod 200 sync-file
+check_status "sync of a file that one can only write" 0 "$BOX" sync sync-file
+check_status "sync missing file" 1 "$BOX" sync no-such-file sync-file
+check_status "sync unknown option" 2 "$BOX" sync -x
 
 # mount/umount usage only: the host must not be mounted.
 check_status "mount usage" 2 "$BOX" mount

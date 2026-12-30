@@ -18,6 +18,15 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   boots `scripts/tests/slopbox-find-race-test.sh`'s initramfs with
   `slopbox-find-race-test` as PID 1 and `slopbox` at `/bin/slopbox`; it also runs the
   issue #134 swapped-directory race in the guest.
+  `scripts/tests/slopbox-syscall-test.py` runs a command while the kernel refuses one system call. With it the
+  suite tests `cp` as on a filesystem without `O_TMPFILE` (slopbox-004).
+  Commands that read lines also get 22 MB of input and lines of 6 MB with a limit of 4 MiB for their memory
+  (slopbox-006); `boot.sl` gives them an endless line without a limit.
+  `slopbox-rm-race-test.py` moves a directory out of a deep tree while `rm -r` is below it. Without the check of
+  slopbox-007, `rm` then removes a file outside the tree.
+- `tests/slopbox/fat.sl`, in a booted Slopinux in QEMU — `cp`, `mv` and `ln -f` on a real FAT filesystem, also
+  when it is full. `slopbox-fat-image.py` writes the empty filesystem, which QEMU gives to the machine as a disk. A
+  kernel with modules needs `virtio_pci`, `virtio_blk` and `vfat`. `make boot-test-slopbox-fat`, part of `make run-tests`.
 - `tests/slopbox/boot.sl`, in a booted Slopinux in QEMU (D-240) — what needs root or the links
   in `/bin`: `mount`, `df` and `umount` of a tmpfs with two sets of options, `dmesg`, `insmod`
   of a file that is no module, `chown`, `ps` and `kill`, a copied program that starts, the copy of
@@ -33,8 +42,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 
 `make check` runs `slopbox-test`, `slopbox-test-ubsan`, GCC's analyzer for every
 C source, a second build of `slopbox` and `slopbox-ubsan`, and the check that `slopbox-ubsan` has
-traps and links the UBSan library. `make run-tests` boots `run-test-slopbox-find-race` and
-`boot.sl`.
+traps and links the UBSan library. `make run-tests` boots `run-test-slopbox-find-race`,
+`boot.sl` and `fat.sl`.
 
 ## Suites that stay in Slopinux/slopinux
 

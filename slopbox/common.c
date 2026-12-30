@@ -3,7 +3,6 @@
  * small filesystem operations. Nothing here uses a shell.
  */
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <slopio.h>
@@ -267,6 +266,13 @@ void box_mode_string(mode_t mode, char result[11])
                 S_ISSOCK(mode) ? 's' : '-';
     for (i = 0; i < 9; i++)
         result[i + 1] = (mode & (1U << (8 - i))) ? rwx[i] : '-';
+    /* In the place of an x, and as a capital letter where there is none (POSIX ls). */
+    if (mode & S_ISUID)
+        result[3] = (mode & S_IXUSR) ? 's' : 'S';
+    if (mode & S_ISGID)
+        result[6] = (mode & S_IXGRP) ? 's' : 'S';
+    if (mode & S_ISVTX)
+        result[9] = (mode & S_IXOTH) ? 't' : 'T';
     result[10] = '\0';
 }
 
@@ -338,112 +344,9 @@ int box_safe_removal(const char *path)
     return 0;
 }
 
-/* Resolve each child only inside its open parent. Neither a rename nor
- * replacing a directory with a symlink can redirect the next lookup. */
-static int remove_at(int parent, const char *path, int force, int require_dir)
-{
-    struct stat st;
-
-    if (fstatat(parent, path, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-        if (force && errno == ENOENT)
-            return 0;
-        box_perror(path);
-        return -1;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        int fd = openat(parent, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        DIR *dir;
-        struct dirent *entry;
-        struct stat opened;
-
-        if (fd < 0 || fstat(fd, &opened) != 0) {
-            box_perror(path);
-            if (fd >= 0)
-                (void)close(fd);
-            return -1;
-        }
-        if (opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) {
-            box_error("%s: directory changed", path);
-            (void)close(fd);
-            return -1;
-        }
-        dir = fdopendir(fd);
-        if (dir == NULL) {
-            box_perror(path);
-            (void)close(fd);
-            return -1;
-        }
-        for (;;) {
-            errno = 0;
-            entry = readdir(dir);
-            if (entry == NULL)
-                break;
-            if (!box_is_dot(entry->d_name) &&
-                remove_at(fd, entry->d_name, force, 0) != 0) {
-                (void)closedir(dir);
-                return -1;
-            }
-        }
-        if (errno != 0) {
-            box_perror(path);
-            (void)closedir(dir);
-            return -1;
-        }
-        if (closedir(dir) != 0) {
-            box_perror(path);
-            return -1;
-        }
-    } else if (require_dir) {
-        box_error("%s: not a directory", path);
-        return -1;
-    }
-    if (unlinkat(parent, path, S_ISDIR(st.st_mode) ? AT_REMOVEDIR : 0) != 0) {
-        if (!(force && errno == ENOENT)) {
-            box_perror(path);
-            return -1;
-        }
-    }
-    return 0;
-}
-
-int box_remove_tree(const char *path, int force)
-{
-    size_t n = strlen(path);
-    char *copy = strdup(path);
-    char *base;
-    int parent = AT_FDCWD, result;
-
-    if (copy == NULL) {
-        box_perror(path);
-        return -1;
-    }
-    while (n > 1 && copy[n - 1] == '/')
-        copy[--n] = '\0';
-    base = strrchr(copy, '/');
-    if (base != NULL) {
-        *base++ = '\0';
-        parent = open(*copy ? copy : "/", O_PATH | O_DIRECTORY | O_CLOEXEC);
-        if (parent < 0) {
-            int missing = force && errno == ENOENT;
-            if (!missing)
-                box_perror(path);
-            free(copy);
-            return missing ? 0 : -1;
-        }
-    } else {
-        base = copy;
-    }
-    result = remove_at(parent, base, force, path[n] == '/');
-    free(copy);
-    if (parent != AT_FDCWD && close(parent) != 0) {
-        box_perror(path);
-        return -1;
-    }
-    return result;
-}
-
-/* Opens the directory that holds the last component of PATH, which *LEAF points to. */
-static int open_parent(const char *path, const char **leaf)
+/* Opens the directory that holds the last component of PATH, which *LEAF points to. A
+ * relative PATH starts at the directory BASE. */
+int box_open_parent(int base, const char *path, const char **leaf)
 {
     const char *slash = strrchr(path, '/');
     char *dir = strdup(slash != NULL ? path : ".");
@@ -454,9 +357,36 @@ static int open_parent(const char *path, const char **leaf)
     if (slash != NULL)
         dir[slash - path + 1] = '\0';
     *leaf = slash != NULL ? slash + 1 : path;
-    fd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    fd = openat(base, dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
     free(dir);
     return fd;
+}
+
+/* Makes something new in the directory PARENT that gets the name LEAF with renameat() when it
+ * is complete. NAME becomes its temporary name, .COMMAND-PID-N, which is never LEAF: no
+ * unfinished file may have the final name. It is a file with MODE, less the umask, and the
+ * result is its descriptor; or a symbolic link to TARGET or a second name of the file TARGET,
+ * and the result is 0. Or it is -1, with errno. */
+int box_make_temporary(int parent, const char *leaf, enum box_kind kind, const char *target,
+                       mode_t mode, char name[BOX_TEMPORARY_SIZE])
+{
+    for (unsigned int i = 0; i < 100; i++) {
+        int made = -1;
+
+        (void)snprintf(name, BOX_TEMPORARY_SIZE, ".%s-%d-%u", box_progname, (int)getpid(), i);
+        if (strcmp(name, leaf) == 0)
+            errno = EEXIST;
+        else if (kind == BOX_SYMLINK)
+            made = symlinkat(target, parent, name);
+        else if (kind == BOX_HARDLINK)
+            made = linkat(AT_FDCWD, target, parent, name, 0);
+        else
+            made = openat(parent, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                          mode);
+        if (made >= 0 || errno != EEXIST)
+            return made;
+    }
+    return -1;
 }
 
 static int copy_content(int input, int output, const char *source, const char *destination)
@@ -477,8 +407,26 @@ static int copy_content(int input, int output, const char *source, const char *d
     return 0;
 }
 
+/* Gives the complete file its name LEAF in the directory PARENT, where nothing had that name:
+ * OUTPUT, a file without a name, or TEMPORARY if that is not empty. */
+static int publish(int output, int parent, const char *temporary, const char *leaf)
+{
+    struct stat st;
+
+    if (*temporary == '\0')
+        return linkat(output, "", parent, leaf, AT_EMPTY_PATH);
+    if (fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return errno != ENOENT ? -1 : renameat(parent, temporary, parent, leaf);
+}
+
 int box_copy_file(const char *source, const char *destination, int preserve)
 {
+    char temporary[BOX_TEMPORARY_SIZE] = "";
+    struct timespec times[2];
+    int times_kept = 1;
     struct stat src;
     struct stat dst;
     int input = -1;
@@ -501,16 +449,23 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         goto done;
     }
     /* Existing files retain their inode. For a new name, pin the directory
-     * and publish only the completed inode. Never unlink a path on error. */
+     * and publish only the completed inode. Where a file must have a name from the start, as
+     * on FAT, it gets one of its own, and that is the only path ever unlinked here. */
     output = open(destination, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if (output < 0 && errno == ENOENT) {
-        parent = open_parent(destination, &leaf);
+        parent = box_open_parent(AT_FDCWD, destination, &leaf);
         if (parent < 0) {
             box_perror(destination);
             goto done;
         }
         output = openat(parent, ".", O_WRONLY | O_TMPFILE | O_CLOEXEC,
                         preserve ? 0600 : src.st_mode & 0777);
+        if (output < 0 && errno == EOPNOTSUPP) {
+            output = box_make_temporary(parent, leaf, BOX_FILE, NULL,
+                                        preserve ? 0600 : src.st_mode & 0777, temporary);
+            if (output < 0)
+                temporary[0] = '\0';
+        }
     }
     if (output < 0 || fstat(output, &dst) != 0) {
         box_perror(destination);
@@ -536,16 +491,25 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         box_perror(destination);
         goto done;
     }
+    if (preserve) {
+        times[0] = src.st_atim;
+        times[1] = src.st_mtim;
+        times_kept = utimensat(output, "", times, AT_EMPTY_PATH) == 0;
+        if (!times_kept)
+            box_error("%s: the times cannot be kept", destination);
+    }
     result = 0;
 done:
     if (input >= 0 && close(input) != 0) {
         box_perror(source);
         result = -1;
     }
-    if (result == 0 && parent >= 0 && linkat(output, "", parent, leaf, AT_EMPTY_PATH) != 0) {
+    if (result == 0 && parent >= 0 && publish(output, parent, temporary, leaf) != 0) {
         box_perror(destination);
         result = -1;
     }
+    if (result != 0 && temporary[0] != '\0' && unlinkat(parent, temporary, 0) != 0)
+        box_error("%s: cannot remove the unfinished copy %s", destination, temporary);
     if (output >= 0 && close(output) != 0) {
         box_perror(destination);
         result = -1;
@@ -554,7 +518,7 @@ done:
         box_perror(destination);
         result = -1;
     }
-    return result;
+    return times_kept ? result : -1;
 }
 
 static int same_inode(const struct stat *a, const struct stat *b)
@@ -607,9 +571,9 @@ int box_move_file(const char *source, const char *destination)
     struct stat src, dst;
     struct timespec times[2];
     const char *from = source, *to = destination;
-    char target[4096], temporary[32];
+    char target[4096], temporary[BOX_TEMPORARY_SIZE];
     int source_dir = -1, target_dir = -1, input = -1, output = -1;
-    int made = 0, result = -1;
+    int made = -1, result = -1;
 
     if (lstat(source, &src) != 0) {
         box_perror(source);
@@ -619,12 +583,12 @@ int box_move_file(const char *source, const char *destination)
         box_error("%s: only files and symbolic links can be moved to another filesystem", source);
         return -1;
     }
-    source_dir = open_parent(source, &from);
+    source_dir = box_open_parent(AT_FDCWD, source, &from);
     if (source_dir < 0) {
         box_perror(source);
         goto done;
     }
-    target_dir = open_parent(destination, &to);
+    target_dir = box_open_parent(AT_FDCWD, destination, &to);
     if (target_dir < 0) {
         box_perror(destination);
         goto done;
@@ -659,22 +623,15 @@ int box_move_file(const char *source, const char *destination)
             goto done;
         }
     }
-    for (unsigned int i = 0; !made; i++) {
-        (void)snprintf(temporary, sizeof temporary, ".mv-%d-%u", (int)getpid(), i);
-        if (strcmp(temporary, to) == 0) {
-            errno = EEXIST; /* no unfinished copy under the final name */
-        } else if (S_ISLNK(src.st_mode)) {
-            made = symlinkat(target, target_dir, temporary) == 0;
-        } else {
-            output = openat(target_dir, temporary,
-                            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-            made = output >= 0;
-        }
-        if (!made && (errno != EEXIST || i == 99)) {
-            box_perror(destination);
-            goto done;
-        }
+    made = S_ISLNK(src.st_mode) ?
+        box_make_temporary(target_dir, to, BOX_SYMLINK, target, 0, temporary) :
+        box_make_temporary(target_dir, to, BOX_FILE, NULL, 0600, temporary);
+    if (made < 0) {
+        box_perror(destination);
+        goto done;
     }
+    if (S_ISREG(src.st_mode))
+        output = made;
     if (output >= 0) {
         if (copy_content(input, output, source, destination) != 0)
             goto done;
@@ -696,7 +653,7 @@ int box_move_file(const char *source, const char *destination)
         box_perror(destination);
         goto done;
     }
-    made = 0;
+    made = -1;
     if (sync_directory(target_dir) != 0) {
         box_perror(destination);
         goto done;
@@ -711,7 +668,7 @@ int box_move_file(const char *source, const char *destination)
     }
     result = 0;
 done:
-    if (made && unlinkat(target_dir, temporary, 0) != 0)
+    if (made >= 0 && unlinkat(target_dir, temporary, 0) != 0)
         box_error("%s: cannot remove the unfinished copy %s", destination, temporary);
     if (input >= 0)
         (void)close(input);

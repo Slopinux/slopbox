@@ -1,12 +1,16 @@
 /*
- * Disk and mount commands: df, mount, umount (Stage 4 #5).
+ * Disk and mount commands: df, mount, umount (Stage 4 #5) and sync.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
+#include <unistd.h>
 
 #include "common.h"
 
@@ -225,6 +229,26 @@ static int parse_mount_options(const char *text, unsigned long *flags,
     return 0;
 }
 
+/* The kernel gives one number for several mistakes. This says which one it was. */
+static void mount_error(const char *source, const char *target, const char *type,
+                        unsigned long flags)
+{
+    const unsigned long without_type = MS_BIND | MS_MOVE | MS_REMOUNT | MS_PRIVATE | MS_SLAVE |
+                                       MS_SHARED;
+    int error = errno;
+    int no_type = error == EINVAL && type == NULL && (flags & without_type) == 0;
+    struct stat st;
+
+    if ((error == ENOENT || no_type) && stat(target, &st) == 0 && stat(source, &st) != 0) {
+        box_perror(source);
+    } else if (no_type) {
+        box_error("%s: name the type of the filesystem with -t, such as ext4 or vfat", source);
+    } else {
+        errno = error;
+        box_perror(target);
+    }
+}
+
 int cmd_mount(int argc, char **argv)
 {
     const char *type = NULL;
@@ -276,7 +300,7 @@ int cmd_mount(int argc, char **argv)
     result = mount(argv[first], argv[first + 1], type, flags,
                    data_length == 0 ? NULL : data);
     if (result != 0)
-        box_perror(argv[first + 1]);
+        mount_error(argv[first], argv[first + 1], type, flags);
     free(data);
     return result == 0 ? 0 : 1;
 }
@@ -310,6 +334,35 @@ int cmd_umount(int argc, char **argv)
         return box_usage("[-f] [-l] TARGET...");
     for (int i = first; i < argc; i++) {
         if (umount2(argv[i], flags) != 0) {
+            box_perror(argv[i]);
+            result = 1;
+        }
+    }
+    return result;
+}
+
+/* sync writes everything to the disks, sync FILE... only the content of these files. */
+int cmd_sync(int argc, char **argv)
+{
+    int first = 1;
+    int result = 0;
+
+    if (first < argc && strcmp(argv[first], "--") == 0)
+        first++;
+    else if (first < argc && argv[first][0] == '-')
+        return box_usage("[FILE...]");
+    if (first == argc)
+        sync();
+    for (int i = first; i < argc; i++) {
+        int fd = open(argv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+        if (fd < 0 && errno == EACCES)
+            fd = open(argv[i], O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 || fsync(fd) != 0) {
+            box_perror(argv[i]);
+            result = 1;
+        }
+        if (fd >= 0 && close(fd) != 0) {
             box_perror(argv[i]);
             result = 1;
         }

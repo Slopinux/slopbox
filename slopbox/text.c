@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "common.h"
@@ -189,6 +190,30 @@ int cmd_cat(int argc, char **argv)
     return result;
 }
 
+/*
+ * clear: also ends what the output of a binary file can do to a terminal. The sequences are
+ * those of console_codes(4) that xterm has too. Not the full reset, ESC c: there it also
+ * deletes the lines that one can scroll back to.
+ */
+int cmd_clear(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 1)
+        return box_usage("");
+    if (fputs("\030\033\\"       /* end an unfinished sequence or string */
+              "\033%G\033(B\017"  /* UTF-8, and no line-drawing letters */
+              "\033[0m\033[r"     /* no colours, the whole screen scrolls */
+              "\033[3;4;20l"      /* control characters work, no insert mode, LF is only LF */
+              "\033[?1;5;6l\033>" /* cursor keys, colours, origin and keypad as usual */
+              "\033[?7;25h"       /* long lines wrap, the cursor is visible */
+              "\033[H\033[2J"
+              "\r", stdout) == EOF) { /* the kernel counts columns: slopsh would start a new line */
+        box_write_error();
+        return 1;
+    }
+    return 0;
+}
+
 int cmd_head(int argc, char **argv)
 {
     unsigned int lines = 10;
@@ -244,6 +269,118 @@ int cmd_head(int argc, char **argv)
     return result;
 }
 
+/* Where the last COUNT lines of the LENGTH bytes begin. */
+static size_t last_lines(const char *data, size_t length, unsigned int count)
+{
+    unsigned int seen = 0;
+
+    if (count == 0)
+        return length;
+    /* The newline of the last line comes before no other line. */
+    for (size_t i = length > 0 ? length - 1 : 0; i > 0; i--) {
+        if (data[i - 1] == '\n' && ++seen == count)
+            return i;
+    }
+    return 0;
+}
+
+/* Reads to the end and keeps only what may belong to the last COUNT lines. */
+static int tail_stream(int fd, const char *name, unsigned int count)
+{
+    char *data = NULL;
+    size_t start = 0, end = 0, capacity = 0;
+    unsigned long long newlines = 0; /* from start to end */
+    int result = -1;
+
+    for (;;) {
+        ssize_t got;
+
+        /* Moving only when half is free keeps the work in proportion to the input. */
+        if (end == capacity && start > capacity / 2) {
+            end -= start;
+            memmove(data, data + start, end);
+            start = 0;
+        } else if (end == capacity && box_grow(&data, &capacity) != 0) {
+            box_input_error(name, "the end of the input");
+            goto done;
+        }
+        got = read(fd, data + end, capacity - end);
+        if (got < 0) {
+            box_perror(name);
+            goto done;
+        }
+        if (got == 0)
+            break;
+        for (ssize_t i = 0; i < got; i++)
+            newlines += data[end + (size_t)i] == '\n';
+        end += (size_t)got;
+        for (; newlines > count; newlines--)
+            start = (size_t)((char *)memchr(data + start, '\n', end - start) - data) + 1;
+        if (count == 0)
+            start = end;
+    }
+    start += last_lines(data + start, end - start, count);
+    if (end > start && fwrite(data + start, 1, end - start, stdout) != end - start) {
+        box_write_error();
+        goto done;
+    }
+    result = 0;
+done:
+    free(data);
+    return result;
+}
+
+/* Looks for the last COUNT lines from the end of a file of SIZE bytes, whatever its size is.
+ * Returns 1 if the file is not what its size says, as in /proc and /sys: then nothing was read
+ * from it, and tail_stream() can do it. */
+static int tail_file(int fd, const char *name, off_t size, unsigned int count)
+{
+    char buffer[8192];
+    off_t first = lseek(fd, 0, SEEK_CUR);
+    off_t start = size;
+    unsigned int seen = 0;
+    int found = count == 0;
+
+    if (first < 0 || first >= size)
+        return 1;
+    while (!found && start > first) {
+        size_t want = start - first > (off_t)sizeof buffer ? sizeof buffer :
+                                                            (size_t)(start - first);
+        ssize_t got = pread(fd, buffer, want, start - (off_t)want);
+
+        if (got != (ssize_t)want)
+            return 1;
+        for (size_t i = want; i > 0 && !found; i--) {
+            if (buffer[i - 1] == '\n' && start != size && ++seen == count)
+                found = 1;
+            else
+                start--;
+        }
+    }
+    if (lseek(fd, start, SEEK_SET) < 0) {
+        box_perror(name);
+        return -1;
+    }
+    while (start < size) {
+        size_t want = size - start > (off_t)sizeof buffer ? sizeof buffer :
+                                                           (size_t)(size - start);
+        ssize_t got = read(fd, buffer, want);
+
+        if (got < 0) {
+            box_perror(name);
+            return -1;
+        }
+        if (got == 0)
+            break;
+        if (fwrite(buffer, 1, (size_t)got, stdout) != (size_t)got) {
+            box_write_error();
+            return -1;
+        }
+        start += got;
+    }
+    return 0;
+}
+
 int cmd_tail(int argc, char **argv)
 {
     unsigned int lines = 10;
@@ -271,9 +408,8 @@ int cmd_tail(int argc, char **argv)
     for (int i = first; i < argc; i++) {
         FILE *in;
         int close_it;
-        char *data;
-        size_t length;
-        size_t start;
+        struct stat st;
+        int status = 1;
 
         in = open_input(argv[i], &close_it);
         if (in == NULL) {
@@ -281,40 +417,14 @@ int cmd_tail(int argc, char **argv)
             result = 1;
             continue;
         }
-        if (box_read_all(in, &data, &length) != 0) {
-            box_perror(argv[i]);
+        if (fstat(fileno(in), &st) == 0 && S_ISREG(st.st_mode))
+            status = tail_file(fileno(in), argv[i], st.st_size, lines);
+        if (status > 0)
+            status = tail_stream(fileno(in), argv[i], lines);
+        if (status != 0)
             result = 1;
-            if (close_it)
-                (void)fclose(in);
-            continue;
-        }
         if (close_it)
             (void)fclose(in);
-        start = 0;
-        if (lines == 0) {
-            start = length;
-        } else {
-            unsigned int seen =
-                length > 0 && data[length - 1] != '\n' ? 1U : 0U;
-            size_t pos = length;
-
-            while (pos > 0) {
-                pos--;
-                if (data[pos] == '\n') {
-                    if (seen == lines) {
-                        start = pos + 1;
-                        break;
-                    }
-                    seen++;
-                }
-            }
-        }
-        if (length > start &&
-            fwrite(data + start, 1, length - start, stdout) != length - start) {
-            box_write_error();
-            result = 1;
-        }
-        free(data);
     }
     return result;
 }
