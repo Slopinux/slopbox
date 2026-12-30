@@ -250,6 +250,17 @@ for options in exec,relatime,mode=755 strictatime,mode=755; do
 done
 rmdir mnt
 
+# clear, after what a binary file can do to the console: line-drawing letters in both sets, insert
+# mode, a scroll region at the bottom, a new origin, no wrapping and an unfinished string.
+exec 5>/dev/tty1
+printf 'rubbish\n\033)0\033(0\016\033%%@\033[4h\033[20;24r\033[?6h\033[?7lrubbish\033]0;abc' >&5
+slopbox clear >&5
+printf 'lqk' >&5
+[ "$(head -n 1 /dev/vcs1 | cut -b 1-10)" = "lqk       " ] ||
+    fail "the console after clear: $(head -n 1 /dev/vcs1 | xxd | head -n 4)"
+[ "$(grep -c rubbish /dev/vcs1)" = 0 ] || fail "clear left something on the screen"
+exec 5>&-
+
 log=$(dmesg)
 contains dmesg "$log" "Linux version"
 case "$log" in *"<6>"*) fail "dmesg prints priorities" ;; esac

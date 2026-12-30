@@ -446,6 +446,15 @@ else
     fail "ls missing: wrong diagnostic"
 fi
 
+# clear (issue #14): boot.sl looks at what it does to a real console.
+escape=$(printf '\033')
+check_contains "clear empties the screen" "$escape[H$escape[2J" "$BOX" clear
+check_not_contains "clear keeps the lines above the screen" "$escape[3J" "$BOX" clear
+check_not_contains "clear is no full reset" "${escape}c" "$BOX" clear
+check_status "clear takes no operand" 2 "$BOX" clear x
+full_clear=$("$BOX" clear 2>&1 >/dev/full)
+check_output "clear reports a write error" "clear: write error" echo "$full_clear"
+
 # head/tail.
 printf '1\n2\n3\n4\n5\n' >lines
 printf '1\n2\n' >head-expected

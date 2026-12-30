@@ -189,6 +189,29 @@ int cmd_cat(int argc, char **argv)
     return result;
 }
 
+/*
+ * clear: also ends what the output of a binary file can do to a terminal. The sequences are
+ * those of console_codes(4) that xterm has too. Not the full reset, ESC c: there it also
+ * deletes the lines that one can scroll back to.
+ */
+int cmd_clear(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 1)
+        return box_usage("");
+    if (fputs("\030\033\\"       /* end an unfinished sequence or string */
+              "\033%G\033(B\017"  /* UTF-8, and no line-drawing letters */
+              "\033[0m\033[r"     /* no colours, the whole screen scrolls */
+              "\033[3;4;20l"      /* control characters work, no insert mode, LF is only LF */
+              "\033[?1;5;6l\033>" /* cursor keys, colours, origin and keypad as usual */
+              "\033[?7;25h"       /* long lines wrap, the cursor is visible */
+              "\033[H\033[2J", stdout) == EOF) {
+        box_write_error();
+        return 1;
+    }
+    return 0;
+}
+
 int cmd_head(int argc, char **argv)
 {
     unsigned int lines = 10;

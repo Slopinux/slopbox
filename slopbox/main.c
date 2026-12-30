@@ -14,6 +14,7 @@ int cmd_base64(int argc, char **argv);
 int cmd_cat(int argc, char **argv);
 int cmd_chmod(int argc, char **argv);
 int cmd_chown(int argc, char **argv);
+int cmd_clear(int argc, char **argv);
 int cmd_cp(int argc, char **argv);
 int cmd_cut(int argc, char **argv);
 int cmd_date(int argc, char **argv);
@@ -78,6 +79,7 @@ static const struct command commands[] = {
     { "cat",      cmd_cat,      "FILE...", HELP_DEFAULT },
     { "chmod",    cmd_chmod,    "MODE FILE...", HELP_DEFAULT },
     { "chown",    cmd_chown,    "OWNER[:GROUP] FILE...", HELP_DEFAULT },
+    { "clear",    cmd_clear,    "", HELP_DEFAULT },
     { "cp",       cmd_cp,       "[-p] SOURCE DEST", HELP_DEFAULT },
     { "cut",      cmd_cut,      "[-s] [-d DELIM] (-b LIST | -c LIST | -f LIST) [FILE...]", HELP_DEFAULT },
     { "date",     cmd_date,     "[-u] [+FORMAT]", HELP_DEFAULT },
