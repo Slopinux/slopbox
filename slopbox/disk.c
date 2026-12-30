@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <unistd.h>
 
@@ -228,6 +229,26 @@ static int parse_mount_options(const char *text, unsigned long *flags,
     return 0;
 }
 
+/* The kernel gives one number for several mistakes. This says which one it was. */
+static void mount_error(const char *source, const char *target, const char *type,
+                        unsigned long flags)
+{
+    const unsigned long without_type = MS_BIND | MS_MOVE | MS_REMOUNT | MS_PRIVATE | MS_SLAVE |
+                                       MS_SHARED;
+    int error = errno;
+    int no_type = error == EINVAL && type == NULL && (flags & without_type) == 0;
+    struct stat st;
+
+    if ((error == ENOENT || no_type) && stat(target, &st) == 0 && stat(source, &st) != 0) {
+        box_perror(source);
+    } else if (no_type) {
+        box_error("%s: name the type of the filesystem with -t, such as ext4 or vfat", source);
+    } else {
+        errno = error;
+        box_perror(target);
+    }
+}
+
 int cmd_mount(int argc, char **argv)
 {
     const char *type = NULL;
@@ -279,7 +300,7 @@ int cmd_mount(int argc, char **argv)
     result = mount(argv[first], argv[first + 1], type, flags,
                    data_length == 0 ? NULL : data);
     if (result != 0)
-        box_perror(argv[first + 1]);
+        mount_error(argv[first], argv[first + 1], type, flags);
     free(data);
     return result == 0 ? 0 : 1;
 }

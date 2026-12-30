@@ -295,6 +295,21 @@ printf 'lqk' >&5
 [ "$(grep -c rubbish /dev/vcs1)" = 0 ] || fail "clear left something on the screen"
 exec 5>&-
 
+# mount says what is wrong (issue #15).
+mount_fails() { # TEXT ARGUMENT...
+    expected=$1
+    shift
+    status=0
+    said=$(mount "$@" 2>&1) || status=$?
+    [ "$status" -eq 1 ] || fail "mount $*: status $status, not 1"
+    [ "$said" = "mount: $expected" ] || fail "mount $* says: $said"
+}
+mount_fails "/dev/nope: No such file or directory" -t ext4 /dev/nope /tmp
+mount_fails "/dev/nope: No such file or directory" /dev/nope /tmp
+mount_fails "/nowhere: No such file or directory" -t ext4 /dev/nope /nowhere
+mount_fails "/dev/null: name the type of the filesystem with -t, such as ext4 or vfat" /dev/null /tmp
+mount_fails "/tmp/work: Invalid argument" -o remount none /tmp/work
+
 log=$(dmesg)
 contains dmesg "$log" "Linux version"
 case "$log" in *"<6>"*) fail "dmesg prints priorities" ;; esac
