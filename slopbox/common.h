@@ -28,6 +28,12 @@ void box_mode_string(mode_t mode, char result[11]);
 int box_read_all(FILE *stream, char **data, size_t *length);
 int box_safe_removal(const char *path);
 int box_remove_tree(const char *path, int force);
+
+int box_open_parent(int base, const char *path, const char **leaf);
+enum box_kind { BOX_FILE, BOX_SYMLINK, BOX_HARDLINK };
+#define BOX_TEMPORARY_SIZE 32
+int box_make_temporary(int parent, const char *leaf, enum box_kind kind, const char *target,
+                       mode_t mode, char name[BOX_TEMPORARY_SIZE]);
 int box_copy_file(const char *source, const char *destination, int preserve);
 int box_move_file(const char *source, const char *destination);
 

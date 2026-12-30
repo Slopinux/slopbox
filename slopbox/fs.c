@@ -511,8 +511,69 @@ int cmd_mv(int argc, char **argv)
     return result == 0 ? 0 : 1;
 }
 
+/* Whether PATH, seen from the directory BASE, is the entry LEAF of the directory PARENT. */
+static int is_entry(int base, const char *path, const struct stat *parent, const char *leaf)
+{
+    const char *name;
+    struct stat st;
+    int fd;
+    int result;
+
+    fd = box_open_parent(base, path, &name);
+    if (fd < 0)
+        return 0;
+    result = fstat(fd, &st) == 0 && st.st_dev == parent->st_dev &&
+             st.st_ino == parent->st_ino && strcmp(name, leaf) == 0;
+    (void)close(fd);
+    return result;
+}
+
+/* Puts a link to TARGET in the place of the existing LINK. It is made under a temporary name,
+ * so LINK is always there, and stays what it was if anything fails. */
+static int replace_with_link(const char *target, const char *link, int symbolic)
+{
+    char temporary[BOX_TEMPORARY_SIZE];
+    const char *leaf;
+    struct stat directory;
+    int parent;
+    int result = -1;
+
+    parent = box_open_parent(AT_FDCWD, link, &leaf);
+    if (parent < 0 || fstat(parent, &directory) != 0) {
+        box_perror(link);
+        goto done;
+    }
+    /* A symbolic link starts at its own directory, but people name what they see from here. */
+    if (is_entry(AT_FDCWD, target, &directory, leaf) ||
+        (symbolic && is_entry(parent, target, &directory, leaf))) {
+        box_error("%s and %s are the same file", target, link);
+        goto done;
+    }
+    if (box_make_temporary(parent, leaf, symbolic ? BOX_SYMLINK : BOX_HARDLINK, target, 0,
+                           temporary) < 0) {
+        box_perror(link);
+        goto done;
+    }
+    result = renameat(parent, temporary, parent, leaf);
+    if (result != 0)
+        box_perror(link);
+    /* rename() does nothing if LINK was a name of the same file already. */
+    if (unlinkat(parent, temporary, 0) != 0 && errno != ENOENT) {
+        box_error("%s: cannot remove the temporary link %s", link, temporary);
+        result = -1;
+    }
+done:
+    if (parent >= 0)
+        (void)close(parent);
+    return result;
+}
+
 int cmd_ln(int argc, char **argv)
 {
+    const char *target;
+    const char *link_name;
+    struct stat st;
+    int error;
     int symbolic = 0;
     int force = 0;
     int first = 1;
@@ -530,20 +591,20 @@ int cmd_ln(int argc, char **argv)
     }
     if (argc - first != 2)
         return box_usage("[-s] [-f] TARGET LINK");
-    if (force && unlink(argv[first + 1]) != 0 && errno != ENOENT) {
-        box_perror(argv[first + 1]);
+    target = argv[first];
+    link_name = argv[first + 1];
+    if ((symbolic ? symlink(target, link_name) : link(target, link_name)) == 0)
+        return 0;
+    if (force && errno == EEXIST)
+        return replace_with_link(target, link_name, symbolic) == 0 ? 0 : 1;
+    error = errno;
+    if (!symbolic && lstat(target, &st) != 0) {
+        box_perror(target);
         return 1;
     }
-    if (symbolic) {
-        if (symlink(argv[first], argv[first + 1]) != 0) {
-            box_perror(argv[first + 1]);
-            return 1;
-        }
-    } else if (link(argv[first], argv[first + 1]) != 0) {
-        box_perror(argv[first + 1]);
-        return 1;
-    }
-    return 0;
+    errno = error;
+    box_perror(link_name);
+    return 1;
 }
 
 int cmd_readlink(int argc, char **argv)

@@ -230,3 +230,16 @@ index of those numbers are in
   kept, and holes in a file are written out. A `mv` that is killed can leave its `.mv-PID-N` file. If the source cannot be
   removed, both files stay and `mv` fails.
 - **`EXDEV`** is defined in `slopbox/fs.c` while the library of the pinned SDK does not name it.
+
+## slopbox-003 — `ln -f` replaces a file without removing it first
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#7).
+
+- **Problem:** `ln -f` removed LINK and then tried to make the link. If that failed, the file was lost.
+- **Choice:** the link is made in the same directory under a temporary name, `.ln-PID-N`, and then replaces LINK with
+  `rename`. So LINK always exists, and stays what it was after an error. This is the code that `mv` has for its
+  unfinished copy (slopbox-002).
+- **LINK is TARGET itself:** an error, as POSIX says, and nothing changes. With `-s`, TARGET is looked up from the
+  directory of LINK and also from the current directory: `ln -sf b dir/b` would make a link to itself, and with
+  `ln -sf dir/b dir/b` people mean the file that they see. Two different names of one file are no error for `ln -f`.
+- **Limit:** a killed `ln` can leave its `.ln-PID-N` link.

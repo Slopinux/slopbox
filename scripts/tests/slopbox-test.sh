@@ -347,6 +347,34 @@ check_output "readlink" "link-target" "$BOX" readlink link-sym
 check_status "readlink missing" 1 "$BOX" readlink missing-link
 check_status "ln -f" 0 "$BOX" ln -sf link-target link-sym
 check_output "readlink -f result" "link-target" "$BOX" readlink link-sym
+# ln -f never removes a file that it cannot replace (issue #7).
+mkdir ln-dir
+for case in "-f ln-kept ln-kept" "-f ln-kept ./ln-kept" "-sf ln-kept ln-kept" \
+    "-sf ln-kept ln-dir/../ln-kept" "-sf ln-kept $PWD/ln-kept" "-f ln-missing ln-kept" \
+    "-sf ln-kept ln-dir/ln-kept" "-sf ln-dir/ln-kept ln-dir/ln-kept"; do
+    printf 'precious\n' >ln-kept
+    printf 'precious\n' >ln-dir/ln-kept
+    # shellcheck disable=SC2086
+    check_status "ln $case fails" 1 "$BOX" ln $case
+    check_output "ln $case keeps the file" "precious
+precious" cat ln-kept ln-dir/ln-kept
+    check_status "ln $case leaves the file" 1 test -L "${case##* }"
+done
+if "$BOX" ln -f ln-missing ln-kept 2>&1 | grep -q '^ln: ln-missing: No such file'; then
+    pass
+else
+    fail "ln does not name the missing file"
+fi
+printf 'new\n' >ln-new
+check_status "ln -f replaces a file" 0 "$BOX" ln -f ln-new ln-kept
+check_status "ln -f makes a hard link" 0 test ln-new -ef ln-kept
+check_status "ln -f of two names of one file" 0 "$BOX" ln -f ln-new ln-kept
+check_output "ln -f keeps both names of one file" "2" stat -c %h ln-kept
+check_status "ln -sf replaces a file" 0 "$BOX" ln -sf ln-new ln-kept
+check_output "ln -sf makes a symbolic link" "ln-new" readlink ln-kept
+check_status "ln -f does not replace a directory" 1 "$BOX" ln -sf ln-new ln-dir
+check_status "ln without -f does not replace a file" 1 "$BOX" ln ln-new ln-kept
+check_output "ln leaves no temporary name" "" find . -name '.ln-*'
 
 # ls.
 mkdir ls-dir
