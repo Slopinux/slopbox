@@ -1,12 +1,15 @@
 /*
- * Disk and mount commands: df, mount, umount (Stage 4 #5).
+ * Disk and mount commands: df, mount, umount (Stage 4 #5) and sync.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/statfs.h>
+#include <unistd.h>
 
 #include "common.h"
 
@@ -310,6 +313,35 @@ int cmd_umount(int argc, char **argv)
         return box_usage("[-f] [-l] TARGET...");
     for (int i = first; i < argc; i++) {
         if (umount2(argv[i], flags) != 0) {
+            box_perror(argv[i]);
+            result = 1;
+        }
+    }
+    return result;
+}
+
+/* sync writes everything to the disks, sync FILE... only the content of these files. */
+int cmd_sync(int argc, char **argv)
+{
+    int first = 1;
+    int result = 0;
+
+    if (first < argc && strcmp(argv[first], "--") == 0)
+        first++;
+    else if (first < argc && argv[first][0] == '-')
+        return box_usage("[FILE...]");
+    if (first == argc)
+        sync();
+    for (int i = first; i < argc; i++) {
+        int fd = open(argv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+
+        if (fd < 0 && errno == EACCES)
+            fd = open(argv[i], O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 || fsync(fd) != 0) {
+            box_perror(argv[i]);
+            result = 1;
+        }
+        if (fd >= 0 && close(fd) != 0) {
             box_perror(argv[i]);
             result = 1;
         }

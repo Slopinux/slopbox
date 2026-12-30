@@ -1155,6 +1155,17 @@ check_status "df missing path" 1 "$BOX" df no-such-path
 check_status "df unknown option" 2 "$BOX" df -x
 check_status "df reports a write error" 1 sh -c "'$BOX' df / >/dev/full"
 
+# sync (issue #11). KILL shows the system call; so nothing waits for the disks of this computer.
+printf x >sync-file
+check_status "sync writes everything" 159 refused sync KILL "$BOX" sync
+check_status "sync FILE writes that file" 159 refused fsync KILL "$BOX" sync sync-file
+check_status "sync FILE writes nothing else" 0 refused sync KILL "$BOX" sync sync-file .
+check_status "sync reports a failed write" 1 refused fsync EIO "$BOX" sync sync-file
+chmod 200 sync-file
+check_status "sync of a file that one can only write" 0 "$BOX" sync sync-file
+check_status "sync missing file" 1 "$BOX" sync no-such-file sync-file
+check_status "sync unknown option" 2 "$BOX" sync -x
+
 # mount/umount usage only: the host must not be mounted.
 check_status "mount usage" 2 "$BOX" mount
 check_status "mount missing target" 2 "$BOX" mount -t tmpfs tmpfs

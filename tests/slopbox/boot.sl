@@ -41,6 +41,10 @@ contains stat "$(stat a/moved)" 1000
 rm -r a
 [ ! -e a ] || fail "rm -r left a directory"
 
+# The SDK's image has no link for this yet.
+slopbox sync || fail "sync gives a status that is not 0"
+slopbox sync numbers /tmp/work || fail "sync of a file gives a status that is not 0"
+
 umask 022
 printf 'secret\n' >private
 chmod 600 private

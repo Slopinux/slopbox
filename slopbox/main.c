@@ -44,6 +44,7 @@ int cmd_sleep(int argc, char **argv);
 int cmd_sort(int argc, char **argv);
 int cmd_stat(int argc, char **argv);
 int cmd_strings(int argc, char **argv);
+int cmd_sync(int argc, char **argv);
 int cmd_tail(int argc, char **argv);
 int cmd_tee(int argc, char **argv);
 int cmd_touch(int argc, char **argv);
@@ -107,6 +108,7 @@ static const struct command commands[] = {
     { "sort",     cmd_sort,     "[-n] [-r] [-u] [FILE...]", HELP_DEFAULT },
     { "stat",     cmd_stat,     "PATH...", HELP_DEFAULT },
     { "strings",  cmd_strings,  "[-n LENGTH] [-t FORMAT] [FILE...]", HELP_DEFAULT },
+    { "sync",     cmd_sync,     "[FILE...]", HELP_DEFAULT },
     { "tail",     cmd_tail,     "[-n COUNT] [FILE...]", HELP_DEFAULT },
     { "tee",      cmd_tee,      "[-a] [FILE...]", HELP_DEFAULT },
     { "touch",    cmd_touch,    "[-a] [-c] [-m] FILE...", HELP_DEFAULT },
