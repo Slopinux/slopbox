@@ -24,9 +24,9 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   (slopbox-006); `boot.sl` gives them an endless line without a limit.
   `slopbox-rm-race-test.py` moves a directory out of a deep tree while `rm -r` is below it. Without the check of
   slopbox-007, `rm` then removes a file outside the tree.
-- `tests/slopbox/fat.sl`, in a booted Slopinux in QEMU — `cp`, `mv` and `ln -f` on a real FAT filesystem on a RAM
-  disk, also when it is full. `slopbox-fat-image.py` writes the empty filesystem, and the modules `brd`, `fat` and
-  `vfat` come from the host's kernel. `make boot-test-slopbox-fat`, part of `make run-tests`.
+- `tests/slopbox/fat.sl`, in a booted Slopinux in QEMU — `cp`, `mv` and `ln -f` on a real FAT filesystem, also
+  when it is full. `slopbox-fat-image.py` writes the empty filesystem, which QEMU gives to the machine as a disk. A
+  kernel with modules needs `virtio_pci`, `virtio_blk` and `vfat`. `make boot-test-slopbox-fat`, part of `make run-tests`.
 - `tests/slopbox/boot.sl`, in a booted Slopinux in QEMU (D-240) — what needs root or the links
   in `/bin`: `mount`, `df` and `umount` of a tmpfs with two sets of options, `dmesg`, `insmod`
   of a file that is no module, `chown`, `ps` and `kill`, a copied program that starts, the copy of

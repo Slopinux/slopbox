@@ -8,9 +8,8 @@ fail() {
 }
 
 while read -r module; do insmod "/modules/$module"; done </modules/load-order
-cat /fat.img >/dev/ram0
 mkdir /tmp/f
-mount -t vfat /dev/ram0 /tmp/f
+mount -t vfat /dev/vda /tmp/f
 cd /tmp
 printf 'on a stick\n' >notes.txt
 seq 1 1000000 >big
@@ -41,6 +40,6 @@ mv f/moved f/Moved || fail "mv of a file to its name in other letters fails"
 [ "$(cat f/moved)" = new ] || fail "mv lost a file when only the letters were others"
 
 umount /tmp/f
-mount -t vfat /dev/ram0 /tmp/f
+mount -t vfat /dev/vda /tmp/f
 [ "$(ls -a f)" = "$(printf '.\n..\nkept\nmoved\nnotes.txt')" ] || fail "the files are: $(ls -a f)"
 umount /tmp/f
