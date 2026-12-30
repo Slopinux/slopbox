@@ -425,6 +425,8 @@ static int publish(int output, int parent, const char *temporary, const char *le
 int box_copy_file(const char *source, const char *destination, int preserve)
 {
     char temporary[BOX_TEMPORARY_SIZE] = "";
+    struct timespec times[2];
+    int times_kept = 1;
     struct stat src;
     struct stat dst;
     int input = -1;
@@ -489,6 +491,13 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         box_perror(destination);
         goto done;
     }
+    if (preserve) {
+        times[0] = src.st_atim;
+        times[1] = src.st_mtim;
+        times_kept = utimensat(output, "", times, AT_EMPTY_PATH) == 0;
+        if (!times_kept)
+            box_error("%s: the times cannot be kept", destination);
+    }
     result = 0;
 done:
     if (input >= 0 && close(input) != 0) {
@@ -509,7 +518,7 @@ done:
         box_perror(destination);
         result = -1;
     }
-    return result;
+    return times_kept ? result : -1;
 }
 
 static int same_inode(const struct stat *a, const struct stat *b)

@@ -809,7 +809,6 @@ int cmd_touch(int argc, char **argv)
     for (int i = first; i < argc; i++) {
         struct stat st;
         struct timespec times[2];
-        struct timespec now;
 
         if (stat(argv[i], &st) != 0) {
             int fd;
@@ -833,19 +832,12 @@ int cmd_touch(int argc, char **argv)
                 continue;
             }
         }
-        if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
-            box_perror("clock_gettime");
-            result = 1;
-            continue;
-        }
+        /* Everybody who may write to the file may set both times to the kernel's present one,
+         * but to no other (utimensat(2)). */
         times[0].tv_sec = 0;
-        times[0].tv_nsec = UTIME_OMIT;
+        times[0].tv_nsec = set_atime ? UTIME_NOW : UTIME_OMIT;
         times[1].tv_sec = 0;
-        times[1].tv_nsec = UTIME_OMIT;
-        if (set_atime)
-            times[0] = now;
-        if (set_mtime)
-            times[1] = now;
+        times[1].tv_nsec = set_mtime ? UTIME_NOW : UTIME_OMIT;
         if (utimensat(AT_FDCWD, argv[i], times, 0) != 0) {
             box_perror(argv[i]);
             result = 1;

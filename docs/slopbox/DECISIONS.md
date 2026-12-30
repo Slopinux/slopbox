@@ -205,7 +205,7 @@ index of those numbers are in
   while it is written. A source without write permission, such as 0444, can be
   copied: the mode does not limit the descriptor that creates the file.
 - **What stays the same:** an existing destination keeps its own mode and loses its
-  set-ID bits. `cp -p` is unchanged. Without `-p`, a new file never gets set-ID bits
+  set-ID bits. `cp -p` is unchanged (since 2026-12-30 it keeps the times too, as POSIX says). Without `-p`, a new file never gets set-ID bits
   or the sticky bit.
 
 ## slopbox-002 — `mv` moves files to another filesystem

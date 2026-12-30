@@ -325,6 +325,19 @@ chmod 6755 cp-special
 check_status "cp -p special source" 0 "$BOX" cp -p cp-special cp-ordinary
 check_status "cp never grants setuid" 1 test -u cp-ordinary
 check_status "cp never grants setgid" 1 test -g cp-ordinary
+# cp -p keeps the times (issue #15), in a new file and in one that is there.
+printf 'times\n' >cp-times
+for copy in cp-times-new cp-times-old; do
+    [ "$copy" = cp-times-new ] || printf 'old\n' >"$copy"
+    touch -a -d '2001-02-03 04:05:06 UTC' cp-times
+    touch -m -d '2002-03-04 05:06:07 UTC' cp-times
+    check_status "cp -p to $copy" 0 "$BOX" cp -p cp-times "$copy"
+    check_output "cp -p keeps the times in $copy" \
+        "$(date -d '2001-02-03 04:05:06 UTC' +%s) $(date -d '2002-03-04 05:06:07 UTC' +%s)" \
+        stat -c '%X %Y' "$copy"
+done
+check_status "cp without -p" 0 "$BOX" cp cp-times cp-times-now
+check_status "cp without -p gives a new time" 0 test cp-times-now -nt cp-expected
 mkdir cp-dir
 check_status "cp into dir" 0 "$BOX" cp cp-source cp-dir
 check_file_equal "cp into dir content" cp-expected cp-dir/cp-source

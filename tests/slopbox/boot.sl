@@ -194,8 +194,13 @@ mv /etc/passwd away/passwd >>said 2>&1
 echo "passwd $?" >>said
 date -s "2030-01-01 00:00:00" >>said 2>&1
 echo "date $?" >>said
+touch /tmp/work/writable >>said 2>&1
+echo "touch $?" >>said
 echo end >>said
 PLAIN
+cp -p /etc/slop/services/available/test.conf writable
+chmod 666 writable
+old=$(ls -l writable)
 : >said
 chown 1000:1000 said
 cat >/etc/slop/services/available/plain.conf <<'CONF'
@@ -227,6 +232,8 @@ contains "mv of a file that stays" "$said" "/etc/passwd: Permission denied"
 contains "mv of a file that stays" "$said" "passwd 1"
 contains "date -s as an ordinary user" "$said" "cannot set the clock: Operation not permitted"
 contains "date -s as an ordinary user" "$said" "date 1"
+contains "touch of a file of root that everybody may write" "$said" "touch 0"
+[ "$(ls -l writable)" != "$old" ] || fail "touch did not change the time"
 contains "the accounts after the refused mv" "$(cat /etc/passwd)" "root:"
 umount /tmp/work/away
 
