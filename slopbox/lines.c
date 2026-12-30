@@ -15,9 +15,11 @@
 #define FIRST_CAPACITY (64UL * 1024UL)
 #define LARGE_CAPACITY (16UL * 1024UL * 1024UL)
 
-/* Lets this process use three quarters of the memory that is free now. Without a limit the
- * kernel promises more than it has and then ends a process, maybe another one. */
-static void limit_memory(void)
+/* Call this before an allocation of SIZE bytes by a process that has HELD bytes. If that is much,
+ * it lets the process use only three quarters of the memory that is free now, and what it has.
+ * Without a limit the kernel promises more than it has and then ends a process, maybe another
+ * one. It never raises a limit. */
+void box_limit_memory(size_t held, size_t size)
 {
     static const char label[] = "MemAvailable:";
     char text[1024];
@@ -25,8 +27,11 @@ static void limit_memory(void)
     unsigned long kib = 0;
     struct rlimit limit;
     ssize_t length;
-    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    int fd;
 
+    if (held < LARGE_CAPACITY && size < LARGE_CAPACITY - held)
+        return;
+    fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return;
     length = read(fd, text, sizeof text - 1);
@@ -41,8 +46,9 @@ static void limit_memory(void)
         ;
     for (; *p >= '0' && *p <= '9' && kib < (1UL << 50); p++)
         kib = kib * 10 + (unsigned long)(*p - '0');
-    if (getrlimit(RLIMIT_DATA, &limit) == 0 && kib * 768 < limit.rlim_cur) {
-        limit.rlim_cur = kib * 768;
+    if (getrlimit(RLIMIT_DATA, &limit) == 0 && held < limit.rlim_cur &&
+        kib * 768 < limit.rlim_cur - held) {
+        limit.rlim_cur = held + kib * 768;
         (void)setrlimit(RLIMIT_DATA, &limit);
     }
 }
@@ -57,8 +63,8 @@ int box_grow(char **data, size_t *capacity)
         errno = ENOMEM;
         return -1;
     }
-    if (wanted == LARGE_CAPACITY)
-        limit_memory();
+    if (wanted == LARGE_CAPACITY) /* once is enough for a buffer that grows */
+        box_limit_memory(*capacity, wanted);
     grown = realloc(*data, wanted);
     if (grown == NULL && *capacity != 0) {
         wanted = *capacity + *capacity / 4;

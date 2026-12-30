@@ -265,6 +265,26 @@ for command in grep sort tail; do
     [ "$status" -ne 0 ] || fail "$command of an endless line has status 0"
     contains "$command of an endless line" "$said" "too large for the memory"
 done
+# Many empty lines: a small input, but sort needs 32 bytes for each of them, here 128 MiB. Less than that is
+# free, but it is not more than the whole memory: the kernel promises it and ends sort later.
+echo >lines
+i=0
+while [ "$i" -lt 22 ]; do
+    cat lines lines >twice
+    mv twice lines
+    i=$((i + 1))
+    [ "$i" -ne 18 ] || cp lines fewer
+done
+available() {
+    grep MemAvailable: /proc/meminfo | { read -r name kib unit; echo "$kib"; }
+}
+while [ "$(available)" -gt 120000 ]; do cat lines >>filler; done
+status=0
+said=$(slopbox sort lines 2>&1 >/dev/null) || status=$?
+[ "$status" -eq 1 ] || fail "sort of many empty lines has status $status"
+contains "sort of many empty lines" "$said" "the input is too large for the memory"
+[ "$(slopbox sort fewer | wc -l)" -eq 262144 ] || fail "sort of 262144 empty lines"
+rm -f lines fewer filler
 
 mkdir mnt
 for options in exec,relatime,mode=755 strictatime,mode=755; do

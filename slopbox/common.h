@@ -38,6 +38,7 @@ struct box_lines {
     int has_newline;
 };
 int box_next_line(struct box_lines *lines);
+void box_limit_memory(size_t held, size_t size);
 int box_grow(char **data, size_t *capacity);
 void box_input_error(const char *name, const char *what);
 

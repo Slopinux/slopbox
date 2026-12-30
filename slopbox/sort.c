@@ -64,6 +64,8 @@ static struct line *split_lines(const struct input *input, size_t *count)
         *count += text[i] == '\n';
     if (*count > (size_t)-1 / (2 * sizeof *items))
         return NULL;
+    /* Short lines need far more here than in the input. */
+    box_limit_memory(input->capacity, *count * 2 * sizeof *items);
     items = malloc(*count * 2 * sizeof *items);
     if (items == NULL)
         return NULL;
