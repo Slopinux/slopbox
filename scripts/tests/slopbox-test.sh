@@ -539,7 +539,7 @@ fi
 escape=$(printf '\033')
 check_contains "clear empties the screen" "$escape[H$escape[2J" "$BOX" clear
 check_output "clear ends in the first column for the kernel too" "0d" \
-    sh -c '"$1" clear | tail -c 1 | xxd -p' sh "$BOX"
+    sh -c '"$1" clear | tail -c 1 | "$1" xxd -p' sh "$BOX"
 check_not_contains "clear keeps the lines above the screen" "$escape[3J" "$BOX" clear
 check_not_contains "clear is no full reset" "${escape}c" "$BOX" clear
 check_status "clear takes no operand" 2 "$BOX" clear x
