@@ -206,7 +206,8 @@ int cmd_clear(int argc, char **argv)
               "\033[3;4;20l"      /* control characters work, no insert mode, LF is only LF */
               "\033[?1;5;6l\033>" /* cursor keys, colours, origin and keypad as usual */
               "\033[?7;25h"       /* long lines wrap, the cursor is visible */
-              "\033[H\033[2J", stdout) == EOF) {
+              "\033[H\033[2J"
+              "\r", stdout) == EOF) { /* the kernel counts columns: slopsh would start a new line */
         box_write_error();
         return 1;
     }
