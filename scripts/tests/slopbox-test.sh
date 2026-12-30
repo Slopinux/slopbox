@@ -327,6 +327,29 @@ check_file_equal "cp into an existing file content" cp-expected cp-mode-kept
 chmod 6711 cp-mode-kept
 check_output "cp clears the set-ID bits of an existing file" 711 \
     cp_mode 022 cp-mode-600 cp-mode-kept
+# FAT has no files without a name (issue #8), so cp writes under a temporary name there.
+refused() { # CALL ERRNO COMMAND...: run it while the kernel refuses CALL
+    "$PYTHON" "$root/scripts/tests/slopbox-syscall-test.py" "$@"
+}
+on_fat() {
+    (umask 022 && refused tmpfile EOPNOTSUPP "$BOX" cp "$@")
+}
+check_status "cp without O_TMPFILE" 0 on_fat cp-source cp-fat
+check_file_equal "cp without O_TMPFILE content" cp-expected cp-fat
+check_status "cp without O_TMPFILE of a program" 0 on_fat cp-mode-755 cp-fat-755
+check_output "cp without O_TMPFILE keeps the mode" 755 stat -c %a cp-fat-755
+check_status "cp -p without O_TMPFILE" 0 on_fat -p cp-mode-444 cp-fat-444
+check_output "cp -p without O_TMPFILE keeps the mode" 444 stat -c %a cp-fat-444
+check_status "cp without O_TMPFILE refuses a dangling link" 1 on_fat cp-source cp-dangling
+check_status "cp without O_TMPFILE keeps the dangling link" 0 test -L cp-dangling
+check_missing "cp without O_TMPFILE does not follow it" cp-absent
+check_status "cp without O_TMPFILE to a name with a slash" 1 on_fat cp-source cp-fat-new/
+too_big() { # no file may get larger than 2 KiB
+    (trap '' XFSZ && ulimit -f 2 && on_fat "$@")
+}
+check_status "cp without O_TMPFILE reports a failed write" 1 too_big cp-large cp-fat-large
+check_missing "cp without O_TMPFILE leaves no half file" cp-fat-large
+check_output "cp leaves no temporary file" "" find . -name '.cp-*'
 check_status "mv" 0 "$BOX" mv cp-dest cp-moved
 check_missing "mv old" cp-dest
 check_exists "mv new" cp-moved

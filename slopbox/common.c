@@ -505,8 +505,24 @@ static int copy_content(int input, int output, const char *source, const char *d
     return 0;
 }
 
+/* Gives the complete file its name LEAF in the directory PARENT, where nothing had that name:
+ * OUTPUT, a file without a name, or TEMPORARY if that is not empty. */
+static int publish(int output, int parent, const char *temporary, const char *leaf)
+{
+    struct stat st;
+
+    if (*temporary == '\0')
+        return linkat(output, "", parent, leaf, AT_EMPTY_PATH);
+    if (fstatat(parent, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    return errno != ENOENT ? -1 : renameat(parent, temporary, parent, leaf);
+}
+
 int box_copy_file(const char *source, const char *destination, int preserve)
 {
+    char temporary[BOX_TEMPORARY_SIZE] = "";
     struct stat src;
     struct stat dst;
     int input = -1;
@@ -529,7 +545,8 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         goto done;
     }
     /* Existing files retain their inode. For a new name, pin the directory
-     * and publish only the completed inode. Never unlink a path on error. */
+     * and publish only the completed inode. Where a file must have a name from the start, as
+     * on FAT, it gets one of its own, and that is the only path ever unlinked here. */
     output = open(destination, O_WRONLY | O_CLOEXEC | O_NONBLOCK);
     if (output < 0 && errno == ENOENT) {
         parent = box_open_parent(AT_FDCWD, destination, &leaf);
@@ -539,6 +556,12 @@ int box_copy_file(const char *source, const char *destination, int preserve)
         }
         output = openat(parent, ".", O_WRONLY | O_TMPFILE | O_CLOEXEC,
                         preserve ? 0600 : src.st_mode & 0777);
+        if (output < 0 && errno == EOPNOTSUPP) {
+            output = box_make_temporary(parent, leaf, BOX_FILE, NULL,
+                                        preserve ? 0600 : src.st_mode & 0777, temporary);
+            if (output < 0)
+                temporary[0] = '\0';
+        }
     }
     if (output < 0 || fstat(output, &dst) != 0) {
         box_perror(destination);
@@ -570,10 +593,12 @@ done:
         box_perror(source);
         result = -1;
     }
-    if (result == 0 && parent >= 0 && linkat(output, "", parent, leaf, AT_EMPTY_PATH) != 0) {
+    if (result == 0 && parent >= 0 && publish(output, parent, temporary, leaf) != 0) {
         box_perror(destination);
         result = -1;
     }
+    if (result != 0 && temporary[0] != '\0' && unlinkat(parent, temporary, 0) != 0)
+        box_error("%s: cannot remove the unfinished copy %s", destination, temporary);
     if (output >= 0 && close(output) != 0) {
         box_perror(destination);
         result = -1;

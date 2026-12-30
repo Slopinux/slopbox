@@ -19,6 +19,7 @@ index of those numbers are in
   created concurrently, including a dangling symlink, blocks publication.
   Creating a new file requires filesystem support for anonymous files and
   permission to link the open inode; otherwise fail without publishing it.
+  (slopbox-004 changes this for filesystems without anonymous files.)
   Existing files retain their inode and can be partially overwritten on error.
   Reject non-regular destinations, clear set-ID bits before
   transferring data, and preserve `-p` permissions with mode 01777 (ownership
@@ -243,3 +244,15 @@ index of those numbers are in
   directory of LINK and also from the current directory: `ln -sf b dir/b` would make a link to itself, and with
   `ln -sf dir/b dir/b` people mean the file that they see. Two different names of one file are no error for `ln -f`.
 - **Limit:** a killed `ln` can leave its `.ln-PID-N` link.
+
+## slopbox-004 — `cp` makes new files on FAT too
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#8). It changes D-224.
+
+- **Problem:** FAT has no files without a name, so `cp` could not make a new file on a USB stick or the EFI
+  partition. D-224 accepted that.
+- **Choice:** only where the filesystem refuses `O_TMPFILE`, `cp` writes to a file with a name of its own in the same
+  directory, `.cp-PID-N`, and renames it when it is complete. This is the code of `mv` (slopbox-002). After an error
+  it removes that file, so the final name never has half a file.
+- **Limits, only there:** a killed `cp` can leave its `.cp-PID-N` file. `cp` looks for the final name just before the
+  rename; a file that another program makes in the moment between the two is replaced.
