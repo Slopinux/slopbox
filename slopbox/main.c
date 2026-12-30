@@ -82,7 +82,7 @@ static const struct command commands[] = {
     { "clear",    cmd_clear,    "", HELP_DEFAULT },
     { "cp",       cmd_cp,       "[-p] SOURCE DEST", HELP_DEFAULT },
     { "cut",      cmd_cut,      "[-s] [-d DELIM] (-b LIST | -c LIST | -f LIST) [FILE...]", HELP_DEFAULT },
-    { "date",     cmd_date,     "[-u] [+FORMAT]", HELP_DEFAULT },
+    { "date",     cmd_date,     "[-u] [-s \"YYYY-MM-DD HH:MM:SS\"] [+FORMAT]", HELP_DEFAULT },
     { "df",       cmd_df,       "[-h] [PATH...]", HELP_LONG }, /* -h: human-readable */
     { "dmesg",    cmd_dmesg,    "[-c]", HELP_DEFAULT },
     { "echo",     cmd_echo,     "[-n] [-e] [STRING...]", HELP_NONE }, /* args are text */

@@ -545,6 +545,15 @@ check_output "uname -s" "Linux" "$BOX" uname -s
 check_contains "uname -a" "Linux" "$BOX" uname -a
 check_contains "env" "SLOPBOX_TEST=yes" env SLOPBOX_TEST=yes "$BOX" env
 check_contains "date" "$(date +%Y)" "$BOX" date +%Y
+# Only times that are refused before anything is set: boot.sl sets the clock, never this suite.
+for wrong in "" now "2026-12-31" "2026-12-31 23:59" "2026-12-31 23:59:00Z" "2026-02-29 00:00:00" \
+    "2026-13-01 00:00:00" "2026-00-01 00:00:00" "2026-04-31 00:00:00" "2026-01-01 24:00:00" \
+    "2026-01-01 00:60:00" "2026-01-01 00:00:61" "26-01-01 00:00:00" "2026-1-01 00:00:000"; do
+    check_status "date refuses to set '$wrong'" 2 "$BOX" date -s "$wrong"
+done
+check_status "date refuses a time that summer time leaves out" 2 \
+    env TZ=CET-1CEST,M3.5.0,M10.5.0/3 "$BOX" date -s "2026-03-29 02:30:00"
+check_status "date -s without a time" 2 "$BOX" date -s
 check_contains "id" "uid=" "$BOX" id
 check_contains "id name" "uid=$uid($user_name)" "$BOX" id
 check_contains "id gid name" "gid=$gid($group_name)" "$BOX" id

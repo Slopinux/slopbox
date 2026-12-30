@@ -192,6 +192,8 @@ mv plain/dropped away/drop/dropped >>said 2>&1
 echo "dropped $?" >>said
 mv /etc/passwd away/passwd >>said 2>&1
 echo "passwd $?" >>said
+date -s "2030-01-01 00:00:00" >>said 2>&1
+echo "date $?" >>said
 echo end >>said
 PLAIN
 : >said
@@ -223,6 +225,8 @@ contains "mv into a directory without read permission" "$said" "dropped 0"
 [ "$(cat away/drop/dropped)" = dropped ] || fail "mv lost a file"
 contains "mv of a file that stays" "$said" "/etc/passwd: Permission denied"
 contains "mv of a file that stays" "$said" "passwd 1"
+contains "date -s as an ordinary user" "$said" "cannot set the clock: Operation not permitted"
+contains "date -s as an ordinary user" "$said" "date 1"
 contains "the accounts after the refused mv" "$(cat /etc/passwd)" "root:"
 umount /tmp/work/away
 
@@ -268,3 +272,27 @@ case "$log" in *"<6>"*) fail "dmesg prints priorities" ;; esac
 status=0
 insmod numbers || status=$?
 [ "$status" -eq 1 ] || fail "insmod of a file that is no module gives status $status, not 1"
+
+# Last, because it changes the time of the whole system: date sets both clocks.
+hardware() { cat /sys/class/rtc/rtc0/date /sys/class/rtc/rtc0/time; }
+said=$(date -u -s "2031-05-06 07:08:09") || fail "date -s gives a status that is not 0"
+contains "date -s" "$said" "2031-05-06 07:08:"
+contains "date after date -s" "$(date -u)" "2031-05-06 07:08:"
+contains "the hardware clock" "$(hardware)" "2031-05-06"
+contains "the hardware clock" "$(hardware)" "07:08:"
+export TZ=CET-1CEST,M3.5.0,M10.5.0/3
+date -s "2032-07-01 01:30:00" >said
+contains "the local time" "$(cat said)" "2032-07-01 01:30:0"
+unset TZ
+contains "the hardware clock" "$(hardware)" "2032-06-30"
+contains "the hardware clock" "$(hardware)" "23:30:"
+mv /dev/rtc0 /dev/not-rtc0
+said=$(date -u -s "2033-01-02 03:04:05" 2>&1) || fail "date -s needs a hardware clock"
+contains "date -s without a hardware clock" "$said" "there is no hardware clock"
+contains "date -s without a hardware clock" "$said" "2033-01-02 03:04:"
+printf 'x' >/dev/rtc0
+status=0
+said=$(date -u -s "2034-01-02 03:04:05" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "date -s with a broken hardware clock gives status $status"
+contains "date -s with a broken hardware clock" "$said" "the hardware clock cannot be set"
+mv /dev/not-rtc0 /dev/rtc0

@@ -256,3 +256,16 @@ index of those numbers are in
   it removes that file, so the final name never has half a file.
 - **Limits, only there:** a killed `cp` can leave its `.cp-PID-N` file. `cp` looks for the final name just before the
   rename; a file that another program makes in the moment between the two is replaced.
+
+## slopbox-005 — `date -s` sets the system's clock and the hardware clock
+
+**Date:** 2026-12-30, proposed for review (Slopinux/slopbox#12).
+
+- **Problem:** nothing could set the clock. With a wrong hardware clock, SPAM refuses its repositories as expired.
+- **Choice:** `date -s "YYYY-MM-DD HH:MM:SS"`, only in this form, in local time or with `-u` in UTC. A time that does
+  not exist, such as 30 February, is refused. `date` sets the system's clock (`clock_settime`), then the hardware
+  clock (`/dev/rtc0`, always in UTC), and prints the new time. Only `root` may do it, and the kernel checks that.
+- **Without a hardware clock** there is a message and status 0. If there is one that cannot be set, the status is 1.
+  The system has the new time in both cases.
+- **`clock_settime`** is not in the library yet, so `slopbox/system.c` calls its general entry to the kernel,
+  `slop_syscall6`, which no public header names. When the library has the function, use that.
