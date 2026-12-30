@@ -267,6 +267,13 @@ void box_mode_string(mode_t mode, char result[11])
                 S_ISSOCK(mode) ? 's' : '-';
     for (i = 0; i < 9; i++)
         result[i + 1] = (mode & (1U << (8 - i))) ? rwx[i] : '-';
+    /* In the place of an x, and as a capital letter where there is none (POSIX ls). */
+    if (mode & S_ISUID)
+        result[3] = (mode & S_IXUSR) ? 's' : 'S';
+    if (mode & S_ISGID)
+        result[6] = (mode & S_IXGRP) ? 's' : 'S';
+    if (mode & S_ISVTX)
+        result[9] = (mode & S_IXOTH) ? 't' : 'T';
     result[10] = '\0';
 }
 

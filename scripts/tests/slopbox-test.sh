@@ -410,6 +410,14 @@ check_contains "ls -a" ".hidden" "$BOX" ls -a ls-dir
 check_contains "ls -l" "b" "$BOX" ls -l ls-dir
 ln -s missing-target ls-dangling
 check_contains "ls -l dangling symlink" "ls-dangling -> missing-target" "$BOX" ls -l ls-dangling
+# The set-user-ID, set-group-ID and sticky bits (issue #13).
+printf x >ls-mode
+for case in 0755:rwxr-xr-x 4755:rwsr-xr-x 4644:rwSr--r-- 2755:rwxr-sr-x 2745:rwxr-Sr-x \
+    1777:rwxrwxrwt 1776:rwxrwxrwT 7000:--S--S--T 7777:rwsrwsrwt; do
+    chmod "${case%%:*}" ls-mode
+    check_contains "ls -l of mode ${case%%:*}" "-${case#*:} " "$BOX" ls -l ls-mode
+done
+check_contains "stat of mode 7777" "(7777) -rwsrwsrwt" "$BOX" stat ls-mode
 check_output "ls -d" "ls-dir" "$BOX" ls -d ls-dir
 check_status "ls missing" 1 "$BOX" ls missing-dir
 # Regression for issue #26: no entries is not an error.
