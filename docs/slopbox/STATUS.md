@@ -25,10 +25,8 @@ None recorded besides *Known problems* above.
 
 ## Next tasks
 
-1. For the next release: links `/bin/sync` and `/bin/clear` in the images of Slopinux/slopinux, and in its lists of
-   base commands. `date` can use `clock_settime` when `sloplibc` has it (slopbox-005).
-2. The release 0.1.3, with `mv` to another filesystem (slopbox-002). An owner sets the tag, signs the package and
-   publishes it; 0.1.2 is in `dev` and `core`.
-3. In Slopinux/slopinux: use the published package and remove the copy of these files
-   ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component), D-249).
-4. Stage 7 for the remaining subsets (see *Missing* above).
+1. The release 0.1.4 with the changes since 0.1.3. Its recipe takes the C library from the package `sloplibc`, and it is made with
+   SDK 5 ([D-288](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md)). An owner sets the tag, signs the package and
+   publishes it in `dev` and `core`, which have 0.1.3.
+2. `date` can use `clock_settime` when `sloplibc` has it (slopbox-005).
+3. Stage 7 for the remaining subsets (see *Missing* above).

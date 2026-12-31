@@ -14,10 +14,6 @@
 
 #include "common.h"
 
-#ifndef EXDEV /* rename(2): two filesystems. The library of SDK 3 does not name it. */
-#define EXDEV 18
-#endif
-
 extern char **environ;
 
 static void sort_names(char **names, size_t count)
